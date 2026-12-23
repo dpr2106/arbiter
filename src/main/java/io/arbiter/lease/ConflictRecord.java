@@ -15,6 +15,16 @@ public record ConflictRecord(
 		String collidingDiff,
 		String status,
 		String detectedAt,
-		String resolvedAt
+		String resolvedAt,
+		String conflictType,
+		String symbolName,
+		String relatedFilePath,
+		String severity
 ) {
+
+	public ConflictRecord {
+		conflictType = (conflictType == null || conflictType.isBlank()) ? "LINE_HUNK" : conflictType;
+		severity = (severity == null || severity.isBlank()) ? "HIGH" : severity;
+	}
+
 }

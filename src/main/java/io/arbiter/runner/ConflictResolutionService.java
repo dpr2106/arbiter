@@ -5,6 +5,7 @@ import io.arbiter.events.EventBus;
 import io.arbiter.lease.ConflictRecord;
 import io.arbiter.lease.LeaseRegistry;
 import io.arbiter.lease.WorktreeWatcherService;
+import io.arbiter.semantic.SymbolLeaseRegistry;
 import io.arbiter.snapshot.SnapshotRecord;
 import io.arbiter.snapshot.SnapshotService;
 import io.arbiter.worktree.AgentRecord;
@@ -29,6 +30,7 @@ public class ConflictResolutionService {
 
 	private final GitWorktreeService gitWorktreeService;
 	private final LeaseRegistry leaseRegistry;
+	private final SymbolLeaseRegistry symbolLeaseRegistry;
 	private final SnapshotService snapshotService;
 	private final AgentRunnerService agentRunnerService;
 	private final WorktreeWatcherService worktreeWatcherService;
@@ -37,6 +39,7 @@ public class ConflictResolutionService {
 	public ConflictResolutionService(
 			GitWorktreeService gitWorktreeService,
 			LeaseRegistry leaseRegistry,
+			SymbolLeaseRegistry symbolLeaseRegistry,
 			SnapshotService snapshotService,
 			AgentRunnerService agentRunnerService,
 			WorktreeWatcherService worktreeWatcherService,
@@ -44,6 +47,7 @@ public class ConflictResolutionService {
 	) {
 		this.gitWorktreeService = gitWorktreeService;
 		this.leaseRegistry = leaseRegistry;
+		this.symbolLeaseRegistry = symbolLeaseRegistry;
 		this.snapshotService = snapshotService;
 		this.agentRunnerService = agentRunnerService;
 		this.worktreeWatcherService = worktreeWatcherService;
@@ -110,8 +114,11 @@ public class ConflictResolutionService {
 				"pre-resolve-KEEP_OWNER:" + conflict.conflictId()
 		);
 
-		rollbackFileInWorktree(Path.of(colliding.worktreePath()), conflict.filePath());
-		leaseRegistry.releaseAgentFileLeases(colliding.agentId(), conflict.repoPath(), conflict.filePath());
+		Path collidingWt = Path.of(colliding.worktreePath());
+		String targetFile = resolveRollbackTargetFile(collidingWt, conflict);
+		rollbackFileInWorktree(collidingWt, targetFile);
+		leaseRegistry.releaseAgentFileLeases(colliding.agentId(), conflict.repoPath(), targetFile);
+		symbolLeaseRegistry.removeAgentFileState(colliding.agentId(), conflict.repoPath(), targetFile);
 		leaseRegistry.markConflictResolved(conflict.conflictId());
 		worktreeWatcherService.refreshAgentHash(colliding.agentId());
 		if (!"FROZEN".equals(colliding.status())) {
@@ -124,7 +131,7 @@ public class ConflictResolutionService {
 		agentRunnerService.appendLog(
 				colliding.agentId(),
 				"RUNNER",
-				"KEEP_OWNER applied on " + conflict.filePath() + " (snapshot=" + snapshot.snapshotId() + "); agent remains FROZEN"
+				"KEEP_OWNER applied on " + targetFile + " (snapshot=" + snapshot.snapshotId() + "); agent remains FROZEN"
 		);
 
 		return snapshot;
@@ -139,14 +146,22 @@ public class ConflictResolutionService {
 				"pre-resolve-PROMOTE_COLLIDING:" + conflict.conflictId()
 		);
 
-		leaseRegistry.transferFileLease(
-				conflict.repoPath(),
-				conflict.filePath(),
-				owner.agentId(),
-				colliding.agentId(),
-				conflict.collidingRange()
-		);
-		rollbackFileInWorktree(Path.of(owner.worktreePath()), conflict.filePath());
+		Path ownerWt = Path.of(owner.worktreePath());
+		String ownerTargetFile = resolveRollbackTargetFile(ownerWt, conflict);
+
+		if (conflict.relatedFilePath() == null || conflict.relatedFilePath().isBlank()) {
+			leaseRegistry.transferFileLease(
+					conflict.repoPath(),
+					conflict.filePath(),
+					owner.agentId(),
+					colliding.agentId(),
+					conflict.collidingRange()
+			);
+		} else {
+			leaseRegistry.releaseAgentFileLeases(owner.agentId(), conflict.repoPath(), ownerTargetFile);
+		}
+		rollbackFileInWorktree(ownerWt, ownerTargetFile);
+		symbolLeaseRegistry.removeAgentFileState(owner.agentId(), conflict.repoPath(), ownerTargetFile);
 		worktreeWatcherService.refreshAgentHash(owner.agentId());
 		agentRunnerService.freezeAgent(
 				owner.agentId(),
@@ -160,10 +175,46 @@ public class ConflictResolutionService {
 		agentRunnerService.appendLog(
 				colliding.agentId(),
 				"RUNNER",
-				"PROMOTE_COLLIDING promoted lease on " + conflict.filePath() + " from " + owner.agentId()
+				"PROMOTE_COLLIDING promoted changes on " + conflict.filePath() + " from " + owner.agentId()
 		);
 
 		return snapshot;
+	}
+
+	private String resolveRollbackTargetFile(Path worktreePath, ConflictRecord conflict) {
+		String primary = conflict.filePath();
+		String related = conflict.relatedFilePath();
+		if (related == null || related.isBlank() || !Files.isDirectory(worktreePath)) {
+			return primary;
+		}
+
+		GitResult status = gitWorktreeService.runGitCommand(worktreePath, List.of("status", "--porcelain", "-uall"));
+		if (status.exitCode() == 0 && !status.output().isBlank()) {
+			boolean primaryChanged = false;
+			boolean relatedChanged = false;
+			for (String line : status.output().split("\\r?\\n")) {
+				if (line.length() < 4) {
+					continue;
+				}
+				String raw = line.substring(3).trim();
+				if (raw.startsWith("\"") && raw.endsWith("\"") && raw.length() >= 2) {
+					raw = raw.substring(1, raw.length() - 1);
+				}
+				String candidate = raw.replace('\\', '/');
+				if (candidate.equalsIgnoreCase(related)) {
+					relatedChanged = true;
+				} else if (candidate.equalsIgnoreCase(primary)) {
+					primaryChanged = true;
+				}
+			}
+			if (relatedChanged && !primaryChanged) {
+				return related;
+			}
+			if (primaryChanged) {
+				return primary;
+			}
+		}
+		return related;
 	}
 
 	private SnapshotRecord resolveMarkResolved(ConflictRecord conflict) {

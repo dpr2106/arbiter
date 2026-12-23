@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
@@ -268,10 +269,24 @@ public class AgentRunnerService {
 
 		freezeAgentStateOnly(
 				collidingAgentId,
-				"Auto-frozen on collision with " + conflict.ownerAgentId() + " in " + conflict.filePath(),
+				"Auto-frozen on " + conflict.conflictType() + " collision with " + conflict.ownerAgentId()
+						+ " in " + conflict.filePath(),
 				conflict
 		);
 		long latencyMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - event.scanStartNanos()));
+
+		Map<String, Object> detectedMeta = new LinkedHashMap<>();
+		detectedMeta.put("ownerAgentId", conflict.ownerAgentId());
+		detectedMeta.put("collidingAgentId", collidingAgentId);
+		detectedMeta.put("ownerRange", conflict.ownerRange());
+		detectedMeta.put("collidingRange", conflict.collidingRange());
+		detectedMeta.put("conflictType", conflict.conflictType());
+		if (conflict.symbolName() != null) {
+			detectedMeta.put("symbolName", conflict.symbolName());
+		}
+		if (conflict.relatedFilePath() != null) {
+			detectedMeta.put("relatedFilePath", conflict.relatedFilePath());
+		}
 
 		eventBus.emit(
 				ArbiterEventType.CONFLICT_DETECTED,
@@ -279,17 +294,24 @@ public class AgentRunnerService {
 				conflict.conflictId(),
 				conflict.repoPath(),
 				conflict.filePath(),
-				"Collision detected on " + conflict.filePath() + ": owner=" + conflict.ownerAgentId()
+				"Collision (" + conflict.conflictType() + ") detected on " + conflict.filePath()
+						+ ": owner=" + conflict.ownerAgentId()
 						+ " [" + conflict.ownerRange() + "] vs colliding=" + collidingAgentId
 						+ " [" + conflict.collidingRange() + "]",
 				latencyMs,
-				Map.of(
-						"ownerAgentId", conflict.ownerAgentId(),
-						"collidingAgentId", collidingAgentId,
-						"ownerRange", conflict.ownerRange(),
-						"collidingRange", conflict.collidingRange()
-				)
+				detectedMeta
 		);
+
+		Map<String, Object> frozenMeta = new LinkedHashMap<>();
+		frozenMeta.put("reason", "collision_auto_freeze");
+		frozenMeta.put("ownerAgentId", conflict.ownerAgentId());
+		frozenMeta.put("conflictType", conflict.conflictType());
+		if (conflict.symbolName() != null) {
+			frozenMeta.put("symbolName", conflict.symbolName());
+		}
+		if (conflict.relatedFilePath() != null) {
+			frozenMeta.put("relatedFilePath", conflict.relatedFilePath());
+		}
 
 		eventBus.emit(
 				ArbiterEventType.AGENT_FROZEN,
@@ -299,7 +321,7 @@ public class AgentRunnerService {
 				conflict.filePath(),
 				"Auto-froze colliding agent " + collidingAgentId + " on " + conflict.filePath(),
 				latencyMs,
-				Map.of("reason", "collision_auto_freeze", "ownerAgentId", conflict.ownerAgentId())
+				frozenMeta
 		);
 	}
 

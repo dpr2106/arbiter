@@ -4,6 +4,7 @@ import io.arbiter.events.ArbiterEventType;
 import io.arbiter.events.EventBus;
 import io.arbiter.lease.DiffHunkParser.LineRange;
 import io.arbiter.lease.DiffHunkParser.ParsedFileChange;
+import io.arbiter.semantic.SemanticCollision;
 import io.arbiter.worktree.WorktreeException;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -145,32 +146,41 @@ public class LeaseRegistry implements ApplicationRunner {
 	}
 
 	public List<ConflictRecord> listConflicts(String statusFilter) {
+		return listConflicts(statusFilter, null);
+	}
+
+	public List<ConflictRecord> listConflicts(String statusFilter, String typeFilter) {
+		StringBuilder sql = new StringBuilder("""
+				SELECT conflict_id, repo_path, file_path, owner_agent_id, colliding_agent_id,
+				       owner_range, colliding_range, owner_diff, colliding_diff, status, detected_at, resolved_at,
+				       conflict_type, symbol_name, related_file_path, severity
+				FROM conflicts
+				""");
+		List<Object> params = new ArrayList<>();
+		List<String> clauses = new ArrayList<>();
+
 		if (statusFilter != null && !statusFilter.isBlank()) {
 			String normalized = statusFilter.trim().toUpperCase(Locale.ROOT);
 			if (!STATUS_PATTERN.matcher(normalized).matches()) {
 				throw new WorktreeException(HttpStatus.BAD_REQUEST, "Invalid conflict status filter: " + statusFilter);
 			}
-			return jdbcTemplate.query(
-					"""
-					SELECT conflict_id, repo_path, file_path, owner_agent_id, colliding_agent_id,
-					       owner_range, colliding_range, owner_diff, colliding_diff, status, detected_at, resolved_at
-					FROM conflicts
-					WHERE status = ?
-					ORDER BY detected_at DESC
-					""",
-					LeaseRegistry::mapConflictRow,
-					normalized
-			);
+			clauses.add("status = ?");
+			params.add(normalized);
 		}
-		return jdbcTemplate.query(
-				"""
-				SELECT conflict_id, repo_path, file_path, owner_agent_id, colliding_agent_id,
-				       owner_range, colliding_range, owner_diff, colliding_diff, status, detected_at, resolved_at
-				FROM conflicts
-				ORDER BY detected_at DESC
-				""",
-				LeaseRegistry::mapConflictRow
-		);
+		if (typeFilter != null && !typeFilter.isBlank()) {
+			String normalizedType = typeFilter.trim().toUpperCase(Locale.ROOT);
+			if (!List.of("LINE_HUNK", "SAME_SYMBOL", "SIGNATURE_DRIFT").contains(normalizedType)) {
+				throw new WorktreeException(HttpStatus.BAD_REQUEST, "Invalid conflict type filter: " + typeFilter);
+			}
+			clauses.add("conflict_type = ?");
+			params.add(normalizedType);
+		}
+		if (!clauses.isEmpty()) {
+			sql.append(" WHERE ").append(String.join(" AND ", clauses));
+		}
+		sql.append(" ORDER BY detected_at DESC");
+
+		return jdbcTemplate.query(sql.toString(), LeaseRegistry::mapConflictRow, params.toArray());
 	}
 
 	public LeaseCheckResponse checkAndAcquireLease(LeaseCheckRequest request) {
@@ -324,6 +334,10 @@ public class LeaseRegistry implements ApplicationRunner {
 								ConflictRecord created = recordConflictIfAbsent(
 										key.repoPath(),
 										key.filePath(),
+										null,
+										null,
+										"LINE_HUNK",
+										"HIGH",
 										owner.agentId(),
 										agentId,
 										ownerRange,
@@ -387,6 +401,42 @@ public class LeaseRegistry implements ApplicationRunner {
 		}
 	}
 
+	public List<ConflictRecord> recordSemanticCollisions(List<SemanticCollision> collisions) {
+		if (collisions == null || collisions.isEmpty()) {
+			return List.of();
+		}
+		List<ConflictRecord> newlyCreated = new ArrayList<>();
+		lock.writeLock().lock();
+		try {
+			transactionTemplate.executeWithoutResult(status -> {
+				String now = Instant.now().toString();
+				for (SemanticCollision collision : collisions) {
+					ConflictRecord record = recordConflictIfAbsent(
+							collision.repoPath(),
+							collision.filePath(),
+							collision.relatedFilePath(),
+							collision.symbolName(),
+							collision.conflictType().name(),
+							collision.severity(),
+							collision.ownerAgentId(),
+							collision.collidingAgentId(),
+							collision.ownerRange(),
+							collision.collidingRange(),
+							collision.ownerDiff(),
+							collision.collidingDiff(),
+							now
+					);
+					if (record != null) {
+						newlyCreated.add(record);
+					}
+				}
+			});
+		} finally {
+			lock.writeLock().unlock();
+		}
+		return List.copyOf(newlyCreated);
+	}
+
 	public ConflictRecord getConflict(String conflictId) {
 		if (conflictId == null || conflictId.isBlank()) {
 			throw new WorktreeException(HttpStatus.BAD_REQUEST, "conflictId is required");
@@ -394,7 +444,8 @@ public class LeaseRegistry implements ApplicationRunner {
 		List<ConflictRecord> found = jdbcTemplate.query(
 				"""
 				SELECT conflict_id, repo_path, file_path, owner_agent_id, colliding_agent_id,
-				       owner_range, colliding_range, owner_diff, colliding_diff, status, detected_at, resolved_at
+				       owner_range, colliding_range, owner_diff, colliding_diff, status, detected_at, resolved_at,
+				       conflict_type, symbol_name, related_file_path, severity
 				FROM conflicts
 				WHERE conflict_id = ?
 				""",
@@ -636,6 +687,10 @@ public class LeaseRegistry implements ApplicationRunner {
 	private ConflictRecord recordConflictIfAbsent(
 			String repoPath,
 			String filePath,
+			String relatedFilePath,
+			String symbolName,
+			String conflictType,
+			String severity,
 			String ownerAgentId,
 			String collidingAgentId,
 			String ownerRange,
@@ -647,12 +702,19 @@ public class LeaseRegistry implements ApplicationRunner {
 		Integer existingOpen = jdbcTemplate.queryForObject(
 				"""
 				SELECT COUNT(*) FROM conflicts
-				WHERE repo_path = ? AND file_path = ? AND owner_agent_id = ? AND colliding_agent_id = ?
+				WHERE repo_path = ? AND file_path = ?
+				  AND COALESCE(related_file_path, '') = COALESCE(?, '')
+				  AND COALESCE(symbol_name, '') = COALESCE(?, '')
+				  AND conflict_type = ?
+				  AND owner_agent_id = ? AND colliding_agent_id = ?
 				  AND owner_range = ? AND colliding_range = ? AND status = 'OPEN'
 				""",
 				Integer.class,
 				repoPath,
 				filePath,
+				relatedFilePath,
+				symbolName,
+				conflictType,
 				ownerAgentId,
 				collidingAgentId,
 				ownerRange,
@@ -665,7 +727,11 @@ public class LeaseRegistry implements ApplicationRunner {
 		Integer suppressedByResolved = jdbcTemplate.queryForObject(
 				"""
 				SELECT COUNT(*) FROM conflicts
-				WHERE repo_path = ? AND file_path = ? AND owner_agent_id = ? AND colliding_agent_id = ?
+				WHERE repo_path = ? AND file_path = ?
+				  AND COALESCE(related_file_path, '') = COALESCE(?, '')
+				  AND COALESCE(symbol_name, '') = COALESCE(?, '')
+				  AND conflict_type = ?
+				  AND owner_agent_id = ? AND colliding_agent_id = ?
 				  AND status = 'RESOLVED'
 				  AND COALESCE(owner_diff, '') = COALESCE(?, '')
 				  AND COALESCE(colliding_diff, '') = COALESCE(?, '')
@@ -673,6 +739,9 @@ public class LeaseRegistry implements ApplicationRunner {
 				Integer.class,
 				repoPath,
 				filePath,
+				relatedFilePath,
+				symbolName,
+				conflictType,
 				ownerAgentId,
 				collidingAgentId,
 				ownerDiff,
@@ -687,8 +756,9 @@ public class LeaseRegistry implements ApplicationRunner {
 				"""
 				INSERT INTO conflicts (
 					conflict_id, repo_path, file_path, owner_agent_id, colliding_agent_id,
-					owner_range, colliding_range, owner_diff, colliding_diff, status, detected_at, resolved_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, NULL)
+					owner_range, colliding_range, owner_diff, colliding_diff, status, detected_at, resolved_at,
+					conflict_type, symbol_name, related_file_path, severity
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, NULL, ?, ?, ?, ?)
 				""",
 				conflictId,
 				repoPath,
@@ -699,7 +769,11 @@ public class LeaseRegistry implements ApplicationRunner {
 				collidingRange,
 				ownerDiff,
 				collidingDiff,
-				detectedAt
+				detectedAt,
+				conflictType,
+				symbolName,
+				relatedFilePath,
+				severity
 		);
 
 		return new ConflictRecord(
@@ -714,7 +788,11 @@ public class LeaseRegistry implements ApplicationRunner {
 				collidingDiff,
 				"OPEN",
 				detectedAt,
-				null
+				null,
+				conflictType,
+				symbolName,
+				relatedFilePath,
+				severity
 		);
 	}
 
@@ -832,7 +910,11 @@ public class LeaseRegistry implements ApplicationRunner {
 				rs.getString("colliding_diff"),
 				rs.getString("status"),
 				rs.getString("detected_at"),
-				rs.getString("resolved_at")
+				rs.getString("resolved_at"),
+				rs.getString("conflict_type"),
+				rs.getString("symbol_name"),
+				rs.getString("related_file_path"),
+				rs.getString("severity")
 		);
 	}
 

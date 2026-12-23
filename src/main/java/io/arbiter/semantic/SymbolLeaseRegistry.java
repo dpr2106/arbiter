@@ -214,6 +214,31 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 		try {
 			transactionTemplate.executeWithoutResult(status -> removeAgentFileLeasesInternal(agentId, fileKey));
 			diffSnippetsByAgentFile.remove(new AgentFileKey(agentId, fileKey));
+
+			RepoAgentKey raKey = new RepoAgentKey(normRepo, agentId);
+			List<SignatureChange> sigs = signatureChangesByAgent.get(raKey);
+			if (sigs != null) {
+				List<SignatureChange> filteredSigs = sigs.stream()
+						.filter(sc -> !LeaseRegistry.normalizeFilePath(normRepo, sc.filePath()).equals(normFile))
+						.toList();
+				if (filteredSigs.isEmpty()) {
+					signatureChangesByAgent.remove(raKey);
+				} else {
+					signatureChangesByAgent.put(raKey, filteredSigs);
+				}
+			}
+
+			List<DependencyEdge> edges = dependencyEdgesByAgent.get(raKey);
+			if (edges != null) {
+				List<DependencyEdge> filteredEdges = edges.stream()
+						.filter(edge -> !edge.callerFilePath().equals(normFile))
+						.toList();
+				if (filteredEdges.isEmpty()) {
+					dependencyEdgesByAgent.remove(raKey);
+				} else {
+					dependencyEdgesByAgent.put(raKey, filteredEdges);
+				}
+			}
 		} finally {
 			lock.writeLock().unlock();
 		}

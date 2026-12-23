@@ -60,7 +60,7 @@ public class SemanticConflictAnalyzer {
 		Path worktreePath = Path.of(agent.worktreePath());
 
 		if (changes == null || changes.isEmpty()) {
-			symbolLeaseRegistry.replaceAgentSignatureChangesAndDependencies(agent.agentId(), normRepo, List.of(), List.of());
+			symbolLeaseRegistry.purgeAgent(agent.agentId());
 			return List.of();
 		}
 
