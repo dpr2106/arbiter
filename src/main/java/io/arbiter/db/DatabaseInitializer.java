@@ -3,6 +3,8 @@ package io.arbiter.db;
 import java.sql.Statement;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -11,6 +13,7 @@ import org.springframework.stereotype.Component;
  * and ensures core schema tables exist on application startup.
  */
 @Component
+@Order(Ordered.HIGHEST_PRECEDENCE)
 public class DatabaseInitializer implements ApplicationRunner {
 
 	private final JdbcTemplate jdbcTemplate;
@@ -33,6 +36,37 @@ public class DatabaseInitializer implements ApplicationRunner {
 					worktree_path TEXT NOT NULL,
 					status TEXT NOT NULL,
 					created_at TEXT NOT NULL
+				)
+				""");
+
+		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS leases (
+					lease_id TEXT PRIMARY KEY,
+					agent_id TEXT NOT NULL,
+					repo_path TEXT NOT NULL,
+					file_path TEXT NOT NULL,
+					start_line INTEGER NOT NULL,
+					end_line INTEGER NOT NULL,
+					acquired_at TEXT NOT NULL,
+					updated_at TEXT NOT NULL,
+					FOREIGN KEY (agent_id) REFERENCES agents(agent_id) ON DELETE CASCADE
+				)
+				""");
+
+		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS conflicts (
+					conflict_id TEXT PRIMARY KEY,
+					repo_path TEXT NOT NULL,
+					file_path TEXT NOT NULL,
+					owner_agent_id TEXT NOT NULL,
+					colliding_agent_id TEXT NOT NULL,
+					owner_range TEXT NOT NULL,
+					colliding_range TEXT NOT NULL,
+					owner_diff TEXT,
+					colliding_diff TEXT,
+					status TEXT NOT NULL,
+					detected_at TEXT NOT NULL,
+					resolved_at TEXT
 				)
 				""");
 	}

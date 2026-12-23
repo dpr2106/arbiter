@@ -38,6 +38,7 @@ class AgentControllerIntegrationTest {
 	static void configureProperties(DynamicPropertyRegistry registry) {
 		registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + tempDir.resolve("arbiter-api-test.db"));
 		registry.add("arbiter.worktrees-dir", () -> tempDir.resolve("worktrees").toString());
+		registry.add("arbiter.watcher.enabled", () -> "false");
 	}
 
 	@LocalServerPort

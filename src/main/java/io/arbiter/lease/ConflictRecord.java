@@ -1,0 +1,20 @@
+package io.arbiter.lease;
+
+/**
+ * Persisted collision event detected between an owning agent's lease and a colliding agent's edit.
+ */
+public record ConflictRecord(
+		String conflictId,
+		String repoPath,
+		String filePath,
+		String ownerAgentId,
+		String collidingAgentId,
+		String ownerRange,
+		String collidingRange,
+		String ownerDiff,
+		String collidingDiff,
+		String status,
+		String detectedAt,
+		String resolvedAt
+) {
+}

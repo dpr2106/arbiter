@@ -1,5 +1,6 @@
 package io.arbiter.worktree;
 
+import io.arbiter.lease.LeaseRegistry;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -36,16 +37,27 @@ public class GitWorktreeService {
 	private final JdbcTemplate jdbcTemplate;
 	private final Path worktreesRoot;
 	private final long gitTimeoutMs;
+	private final LeaseRegistry leaseRegistry;
 
 	@Autowired
 	public GitWorktreeService(
 			JdbcTemplate jdbcTemplate,
 			@Value("${arbiter.worktrees-dir:.arbiter/worktrees}") String worktreesDir,
-			@Value("${arbiter.git.timeout-ms:30000}") long gitTimeoutMs
+			@Value("${arbiter.git.timeout-ms:30000}") long gitTimeoutMs,
+			LeaseRegistry leaseRegistry
 	) {
 		this.jdbcTemplate = jdbcTemplate;
 		this.worktreesRoot = Path.of(worktreesDir).toAbsolutePath().normalize();
 		this.gitTimeoutMs = gitTimeoutMs;
+		this.leaseRegistry = leaseRegistry;
+	}
+
+	public GitWorktreeService(
+			JdbcTemplate jdbcTemplate,
+			String worktreesDir,
+			long gitTimeoutMs
+	) {
+		this(jdbcTemplate, worktreesDir, gitTimeoutMs, null);
 	}
 
 	public List<AgentRecord> listAgents() {
@@ -166,7 +178,14 @@ public class GitWorktreeService {
 			}
 		}
 
+		if (leaseRegistry != null) {
+			leaseRegistry.releaseAgentLeases(agentId);
+		}
 		jdbcTemplate.update("DELETE FROM agents WHERE agent_id = ?", agentId);
+	}
+
+	public GitResult runGitCommand(Path workingDir, List<String> args) {
+		return runGit(workingDir, args);
 	}
 
 	private Path resolveCanonicalRepoRoot(Path requestedRepoDir) {
@@ -382,7 +401,7 @@ public class GitWorktreeService {
 		);
 	}
 
-	protected record GitResult(int exitCode, String output) {
+	public record GitResult(int exitCode, String output) {
 	}
 
 }

@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 /**
  * Translates worktree validation, conflict, missing-resource, and timeout errors into clean HTTP responses.
  */
-@RestControllerAdvice(basePackageClasses = AgentController.class)
+@RestControllerAdvice(basePackages = "io.arbiter")
 public class WorktreeExceptionHandler {
 
 	public record ErrorResponse(

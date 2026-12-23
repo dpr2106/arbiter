@@ -26,6 +26,7 @@ class ArbiterApplicationTests {
 	static void configureProperties(DynamicPropertyRegistry registry) {
 		registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + tempDir.resolve("arbiter-test.db"));
 		registry.add("arbiter.worktrees-dir", () -> tempDir.resolve("worktrees").toString());
+		registry.add("arbiter.watcher.enabled", () -> "false");
 	}
 
 	@Autowired
@@ -47,6 +48,21 @@ class ArbiterApplicationTests {
 				.toList();
 		assertThat(columnNames).containsExactly(
 				"agent_id", "repo_path", "branch_name", "worktree_path", "status", "created_at"
+		);
+
+		List<String> leaseCols = jdbcTemplate.queryForList("PRAGMA table_info(leases);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(leaseCols).containsExactly(
+				"lease_id", "agent_id", "repo_path", "file_path", "start_line", "end_line", "acquired_at", "updated_at"
+		);
+
+		List<String> conflictCols = jdbcTemplate.queryForList("PRAGMA table_info(conflicts);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(conflictCols).containsExactly(
+				"conflict_id", "repo_path", "file_path", "owner_agent_id", "colliding_agent_id",
+				"owner_range", "colliding_range", "owner_diff", "colliding_diff", "status", "detected_at", "resolved_at"
 		);
 	}
 
