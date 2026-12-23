@@ -1,6 +1,9 @@
 package io.arbiter.lease;
 
 import io.arbiter.lease.DiffHunkParser.ParsedFileChange;
+import io.arbiter.lease.LeaseRegistry.SyncResult;
+import io.arbiter.worktree.AgentDeletedEvent;
+import io.arbiter.worktree.AgentDeletingEvent;
 import io.arbiter.worktree.AgentRecord;
 import io.arbiter.worktree.GitWorktreeService;
 import io.arbiter.worktree.GitWorktreeService.GitResult;
@@ -18,19 +21,21 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 
 /**
  * Periodically polls active agent worktrees on a Virtual Thread scheduler, hashing
  * combined diff and status outputs to avoid redundant writes while syncing new edits
- * into {@link LeaseRegistry}.
+ * into {@link LeaseRegistry} and publishing collision events.
  */
 @Service
 @Order(200)
@@ -40,21 +45,25 @@ public class WorktreeWatcherService implements ApplicationRunner {
 
 	private final GitWorktreeService gitWorktreeService;
 	private final LeaseRegistry leaseRegistry;
+	private final ApplicationEventPublisher eventPublisher;
 	private final long pollIntervalMs;
 	private final boolean enabled;
 
 	private final ConcurrentHashMap<String, String> lastHashByAgent = new ConcurrentHashMap<>();
-	private final AtomicBoolean polling = new AtomicBoolean(false);
+	private final Set<String> agentsBeingDeleted = ConcurrentHashMap.newKeySet();
+	private final ReentrantLock activePollLock = new ReentrantLock();
 	private volatile ScheduledExecutorService scheduler;
 
 	public WorktreeWatcherService(
 			GitWorktreeService gitWorktreeService,
 			LeaseRegistry leaseRegistry,
+			ApplicationEventPublisher eventPublisher,
 			@Value("${arbiter.watcher.poll-interval-ms:2000}") long pollIntervalMs,
 			@Value("${arbiter.watcher.enabled:true}") boolean enabled
 	) {
 		this.gitWorktreeService = gitWorktreeService;
 		this.leaseRegistry = leaseRegistry;
+		this.eventPublisher = eventPublisher;
 		this.pollIntervalMs = Math.max(50L, pollIntervalMs);
 		this.enabled = enabled;
 	}
@@ -93,12 +102,17 @@ public class WorktreeWatcherService implements ApplicationRunner {
 	}
 
 	/**
+	 * Deterministic synchronous scan entry point for tests, simulator, and manual triggers.
+	 */
+	public void triggerScan() {
+		pollOnce();
+	}
+
+	/**
 	 * Executes one synchronous poll pass across all ACTIVE agent worktrees.
 	 */
 	public void pollOnce() {
-		if (!polling.compareAndSet(false, true)) {
-			return;
-		}
+		activePollLock.lock();
 		try {
 			List<AgentRecord> activeAgents = gitWorktreeService.listAgents().stream()
 					.filter(agent -> "ACTIVE".equals(agent.status()))
@@ -106,12 +120,70 @@ public class WorktreeWatcherService implements ApplicationRunner {
 
 			Set<String> activeIds = new HashSet<>();
 			for (AgentRecord agent : activeAgents) {
+				if (agentsBeingDeleted.contains(agent.agentId())) {
+					continue;
+				}
 				activeIds.add(agent.agentId());
 				pollAgent(agent);
 			}
 			lastHashByAgent.keySet().retainAll(activeIds);
 		} finally {
-			polling.set(false);
+			activePollLock.unlock();
+		}
+	}
+
+	@EventListener
+	public void onWorktreeStateChanged(WorktreeStateChangedEvent event) {
+		refreshAgentHash(event.agentId());
+	}
+
+	@EventListener
+	public void onAgentDeleting(AgentDeletingEvent event) {
+		agentsBeingDeleted.add(event.agentId());
+		activePollLock.lock();
+		try {
+			lastHashByAgent.remove(event.agentId());
+		} finally {
+			activePollLock.unlock();
+		}
+	}
+
+	@EventListener
+	public void onAgentDeleted(AgentDeletedEvent event) {
+		agentsBeingDeleted.remove(event.agentId());
+		lastHashByAgent.remove(event.agentId());
+	}
+
+	/**
+	 * Recomputes and caches the agent's current diff/status hash without emitting new leases or conflicts.
+	 */
+	public void refreshAgentHash(String agentId) {
+		activePollLock.lock();
+		try {
+			AgentRecord agent;
+			try {
+				agent = gitWorktreeService.getAgent(agentId);
+			} catch (RuntimeException ex) {
+				lastHashByAgent.remove(agentId);
+				return;
+			}
+			Path worktreePath = Path.of(agent.worktreePath());
+			if (!Files.isDirectory(worktreePath)) {
+				lastHashByAgent.remove(agentId);
+				return;
+			}
+			try {
+				GitResult diffResult = gitWorktreeService.runGitCommand(worktreePath, List.of("diff", "-U0", "HEAD"));
+				GitResult statusResult = gitWorktreeService.runGitCommand(worktreePath, List.of("status", "--porcelain", "-uall"));
+				if (diffResult.exitCode() == 0 && statusResult.exitCode() == 0) {
+					String stateToken = computeStateToken(agent, diffResult.output(), statusResult.output());
+					lastHashByAgent.put(agentId, stateToken);
+				}
+			} catch (RuntimeException ex) {
+				log.debug("Failed to refresh watcher hash for agent {}: {}", agentId, ex.getMessage());
+			}
+		} finally {
+			activePollLock.unlock();
 		}
 	}
 
@@ -121,6 +193,7 @@ public class WorktreeWatcherService implements ApplicationRunner {
 			return;
 		}
 
+		long scanStartNanos = System.nanoTime();
 		GitResult diffResult;
 		GitResult statusResult;
 		try {
@@ -137,15 +210,23 @@ public class WorktreeWatcherService implements ApplicationRunner {
 			return;
 		}
 
-		String stateToken = agent.createdAt() + ":" + sha256Hex(diffResult.output() + "\n---\n" + statusResult.output());
+		String stateToken = computeStateToken(agent, diffResult.output(), statusResult.output());
 		String previousToken = lastHashByAgent.get(agent.agentId());
 		if (stateToken.equals(previousToken)) {
 			return;
 		}
 
 		List<ParsedFileChange> changes = DiffHunkParser.parse(diffResult.output(), statusResult.output());
-		leaseRegistry.syncAgentWatchedChanges(agent.agentId(), agent.repoPath(), changes);
+		SyncResult syncResult = leaseRegistry.syncAgentWatchedChanges(agent.agentId(), agent.repoPath(), changes);
 		lastHashByAgent.put(agent.agentId(), stateToken);
+
+		for (ConflictRecord conflict : syncResult.newlyDetectedConflicts()) {
+			eventPublisher.publishEvent(new CollisionDetectedEvent(conflict, scanStartNanos));
+		}
+	}
+
+	private static String computeStateToken(AgentRecord agent, String diffOutput, String statusOutput) {
+		return agent.createdAt() + ":" + sha256Hex(diffOutput + "\n---\n" + statusOutput);
 	}
 
 	private static String sha256Hex(String input) {

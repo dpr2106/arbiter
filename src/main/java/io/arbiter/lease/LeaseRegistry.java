@@ -1,5 +1,7 @@
 package io.arbiter.lease;
 
+import io.arbiter.events.ArbiterEventType;
+import io.arbiter.events.EventBus;
 import io.arbiter.lease.DiffHunkParser.LineRange;
 import io.arbiter.lease.DiffHunkParser.ParsedFileChange;
 import io.arbiter.worktree.WorktreeException;
@@ -53,6 +55,7 @@ public class LeaseRegistry implements ApplicationRunner {
 	private final JdbcTemplate jdbcTemplate;
 	private final TransactionTemplate transactionTemplate;
 	private final int lineBuffer;
+	private final EventBus eventBus;
 
 	private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
 	private final ConcurrentHashMap<LeaseKey, List<LeaseRecord>> leasesByFile = new ConcurrentHashMap<>();
@@ -63,15 +66,17 @@ public class LeaseRegistry implements ApplicationRunner {
 	public LeaseRegistry(
 			JdbcTemplate jdbcTemplate,
 			PlatformTransactionManager transactionManager,
-			@Value("${arbiter.lease.line-buffer:0}") int lineBuffer
+			@Value("${arbiter.lease.line-buffer:0}") int lineBuffer,
+			EventBus eventBus
 	) {
 		this.jdbcTemplate = jdbcTemplate;
 		this.transactionTemplate = new TransactionTemplate(transactionManager);
 		this.lineBuffer = Math.max(0, lineBuffer);
+		this.eventBus = eventBus;
 	}
 
 	public LeaseRegistry(JdbcTemplate jdbcTemplate, int lineBuffer) {
-		this(jdbcTemplate, createTransactionManager(jdbcTemplate), lineBuffer);
+		this(jdbcTemplate, createTransactionManager(jdbcTemplate), lineBuffer, null);
 	}
 
 	private static PlatformTransactionManager createTransactionManager(JdbcTemplate jdbcTemplate) {
@@ -250,6 +255,7 @@ public class LeaseRegistry implements ApplicationRunner {
 				return newLease;
 			});
 
+			emitLeaseAcquired(acquired);
 			return LeaseCheckResponse.allowed(acquired);
 		} finally {
 			lock.writeLock().unlock();
@@ -258,9 +264,9 @@ public class LeaseRegistry implements ApplicationRunner {
 
 	/**
 	 * Synchronizes an active agent's watched file changes with the lease registry and records
-	 * any collisions with other active agents' leases.
+	 * any newly detected collisions with other active agents' leases.
 	 */
-	public void syncAgentWatchedChanges(String agentId, String repoPath, List<ParsedFileChange> changes) {
+	public SyncResult syncAgentWatchedChanges(String agentId, String repoPath, List<ParsedFileChange> changes) {
 		validateAgentId(agentId);
 		String normRepo = normalizeRepoPath(repoPath);
 
@@ -270,10 +276,13 @@ public class LeaseRegistry implements ApplicationRunner {
 			changesByKey.put(new LeaseKey(normRepo, normFile), change);
 		}
 
+		List<LeaseRecord> newlyAcquired = new ArrayList<>();
+		List<ConflictRecord> newlyDetected = new ArrayList<>();
+
 		lock.writeLock().lock();
 		try {
 			if (!isAgentActive(agentId)) {
-				return;
+				return new SyncResult(List.of(), List.of());
 			}
 
 			Set<LeaseKey> previousKeys = watchedKeysByAgent.getOrDefault(agentId, Set.of());
@@ -312,7 +321,7 @@ public class LeaseRegistry implements ApplicationRunner {
 								String ownerRange = new LineRange(owner.startLine(), owner.endLine()).format();
 								String collidingRange = range.format();
 								String ownerDiff = diffSnippets.get(new AgentFileKey(owner.agentId(), key));
-								recordConflictIfAbsent(
+								ConflictRecord created = recordConflictIfAbsent(
 										key.repoPath(),
 										key.filePath(),
 										owner.agentId(),
@@ -323,6 +332,9 @@ public class LeaseRegistry implements ApplicationRunner {
 										change.diffSnippet(),
 										now
 								);
+								if (created != null) {
+									newlyDetected.add(created);
+								}
 							}
 						} else {
 							LeaseRecord lease = new LeaseRecord(
@@ -337,6 +349,7 @@ public class LeaseRegistry implements ApplicationRunner {
 							);
 							insertLeaseRow(lease);
 							granted.add(lease);
+							newlyAcquired.add(lease);
 						}
 					}
 
@@ -351,6 +364,115 @@ public class LeaseRegistry implements ApplicationRunner {
 			});
 
 			watchedKeysByAgent.put(agentId, Set.copyOf(currentKeys));
+		} finally {
+			lock.writeLock().unlock();
+		}
+
+		for (LeaseRecord lease : newlyAcquired) {
+			emitLeaseAcquired(lease);
+		}
+		return new SyncResult(List.copyOf(newlyAcquired), List.copyOf(newlyDetected));
+	}
+
+	public boolean hasLeaseForFile(String agentId, String repoPath, String filePath) {
+		String normRepo = normalizeRepoPath(repoPath);
+		String normFile = normalizeFilePath(normRepo, filePath);
+		LeaseKey key = new LeaseKey(normRepo, normFile);
+		lock.readLock().lock();
+		try {
+			return leasesByFile.getOrDefault(key, List.of()).stream()
+					.anyMatch(lease -> lease.agentId().equals(agentId));
+		} finally {
+			lock.readLock().unlock();
+		}
+	}
+
+	public ConflictRecord getConflict(String conflictId) {
+		if (conflictId == null || conflictId.isBlank()) {
+			throw new WorktreeException(HttpStatus.BAD_REQUEST, "conflictId is required");
+		}
+		List<ConflictRecord> found = jdbcTemplate.query(
+				"""
+				SELECT conflict_id, repo_path, file_path, owner_agent_id, colliding_agent_id,
+				       owner_range, colliding_range, owner_diff, colliding_diff, status, detected_at, resolved_at
+				FROM conflicts
+				WHERE conflict_id = ?
+				""",
+				LeaseRegistry::mapConflictRow,
+				conflictId.trim()
+		);
+		if (found.isEmpty()) {
+			throw new WorktreeException(HttpStatus.NOT_FOUND, "Conflict not found: " + conflictId);
+		}
+		return found.getFirst();
+	}
+
+	public ConflictRecord markConflictResolved(String conflictId) {
+		String resolvedAt = Instant.now().toString();
+		int updated = jdbcTemplate.update(
+				"UPDATE conflicts SET status = 'RESOLVED', resolved_at = ? WHERE conflict_id = ? AND status = 'OPEN'",
+				resolvedAt,
+				conflictId
+		);
+		if (updated == 0) {
+			ConflictRecord current = getConflict(conflictId);
+			if ("RESOLVED".equals(current.status())) {
+				throw new WorktreeException(HttpStatus.CONFLICT, "Conflict already resolved: " + conflictId);
+			}
+		}
+		return getConflict(conflictId);
+	}
+
+	public void releaseAgentFileLeases(String agentId, String repoPath, String filePath) {
+		String normRepo = normalizeRepoPath(repoPath);
+		String normFile = normalizeFilePath(normRepo, filePath);
+		LeaseKey key = new LeaseKey(normRepo, normFile);
+		lock.writeLock().lock();
+		try {
+			transactionTemplate.executeWithoutResult(status -> removeAgentLeasesForKey(agentId, key));
+			diffSnippets.remove(new AgentFileKey(agentId, key));
+		} finally {
+			lock.writeLock().unlock();
+		}
+	}
+
+	public void transferFileLease(
+			String repoPath,
+			String filePath,
+			String fromAgentId,
+			String toAgentId,
+			String rangeText
+	) {
+		String normRepo = normalizeRepoPath(repoPath);
+		String normFile = normalizeFilePath(normRepo, filePath);
+		LeaseKey key = new LeaseKey(normRepo, normFile);
+		LineRange parsedRange = parseRangeText(rangeText);
+
+		lock.writeLock().lock();
+		try {
+			LeaseRecord transferred = transactionTemplate.execute(status -> {
+				removeAgentLeasesForKey(fromAgentId, key);
+				removeAgentLeasesForKey(toAgentId, key);
+				String now = Instant.now().toString();
+				LeaseRecord lease = new LeaseRecord(
+						UUID.randomUUID().toString(),
+						toAgentId,
+						normRepo,
+						normFile,
+						parsedRange.startLine(),
+						parsedRange.endLine(),
+						now,
+						now
+				);
+				insertLeaseRow(lease);
+				leasesByFile.compute(key, (ignored, existing) -> {
+					List<LeaseRecord> list = existing != null ? new ArrayList<>(existing) : new ArrayList<>();
+					list.add(lease);
+					return list;
+				});
+				return lease;
+			});
+			emitLeaseAcquired(transferred);
 		} finally {
 			lock.writeLock().unlock();
 		}
@@ -511,7 +633,7 @@ public class LeaseRegistry implements ApplicationRunner {
 		);
 	}
 
-	private void recordConflictIfAbsent(
+	private ConflictRecord recordConflictIfAbsent(
 			String repoPath,
 			String filePath,
 			String ownerAgentId,
@@ -537,8 +659,30 @@ public class LeaseRegistry implements ApplicationRunner {
 				collidingRange
 		);
 		if (existingOpen != null && existingOpen > 0) {
-			return;
+			return null;
 		}
+
+		Integer suppressedByResolved = jdbcTemplate.queryForObject(
+				"""
+				SELECT COUNT(*) FROM conflicts
+				WHERE repo_path = ? AND file_path = ? AND owner_agent_id = ? AND colliding_agent_id = ?
+				  AND status = 'RESOLVED'
+				  AND COALESCE(owner_diff, '') = COALESCE(?, '')
+				  AND COALESCE(colliding_diff, '') = COALESCE(?, '')
+				""",
+				Integer.class,
+				repoPath,
+				filePath,
+				ownerAgentId,
+				collidingAgentId,
+				ownerDiff,
+				collidingDiff
+		);
+		if (suppressedByResolved != null && suppressedByResolved > 0) {
+			return null;
+		}
+
+		String conflictId = UUID.randomUUID().toString();
 		jdbcTemplate.update(
 				"""
 				INSERT INTO conflicts (
@@ -546,7 +690,7 @@ public class LeaseRegistry implements ApplicationRunner {
 					owner_range, colliding_range, owner_diff, colliding_diff, status, detected_at, resolved_at
 				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, NULL)
 				""",
-				UUID.randomUUID().toString(),
+				conflictId,
 				repoPath,
 				filePath,
 				ownerAgentId,
@@ -557,6 +701,61 @@ public class LeaseRegistry implements ApplicationRunner {
 				collidingDiff,
 				detectedAt
 		);
+
+		return new ConflictRecord(
+				conflictId,
+				repoPath,
+				filePath,
+				ownerAgentId,
+				collidingAgentId,
+				ownerRange,
+				collidingRange,
+				ownerDiff,
+				collidingDiff,
+				"OPEN",
+				detectedAt,
+				null
+		);
+	}
+
+	private void emitLeaseAcquired(LeaseRecord lease) {
+		if (eventBus == null || lease == null) {
+			return;
+		}
+		eventBus.emit(
+				ArbiterEventType.LEASE_ACQUIRED,
+				lease.agentId(),
+				null,
+				lease.repoPath(),
+				lease.filePath(),
+				"Lease acquired by " + lease.agentId() + " on " + lease.filePath()
+						+ " [" + new LineRange(lease.startLine(), lease.endLine()).format() + "]",
+				null,
+				Map.of(
+						"leaseId", lease.leaseId(),
+						"startLine", lease.startLine(),
+						"endLine", lease.endLine()
+				)
+		);
+	}
+
+	private static LineRange parseRangeText(String rangeText) {
+		if (rangeText == null || rangeText.isBlank()) {
+			return LineRange.fullFile();
+		}
+		String trimmed = rangeText.trim();
+		if ("1-MAX".equals(trimmed)) {
+			return LineRange.fullFile();
+		}
+		int dash = trimmed.indexOf('-');
+		if (dash < 0) {
+			int line = Integer.parseInt(trimmed);
+			return new LineRange(line, line);
+		}
+		int start = Integer.parseInt(trimmed.substring(0, dash));
+		String endPart = trimmed.substring(dash + 1);
+		int end = "MAX".equals(endPart) ? Integer.MAX_VALUE : Integer.parseInt(endPart);
+		return new LineRange(start, end);
 	}
 
 	private void requireActiveAgent(String agentId) {
@@ -638,6 +837,9 @@ public class LeaseRegistry implements ApplicationRunner {
 	}
 
 	public record LeaseKey(String repoPath, String filePath) {
+	}
+
+	public record SyncResult(List<LeaseRecord> newlyAcquired, List<ConflictRecord> newlyDetectedConflicts) {
 	}
 
 	private record AgentFileKey(String agentId, LeaseKey leaseKey) {

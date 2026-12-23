@@ -69,6 +69,39 @@ public class DatabaseInitializer implements ApplicationRunner {
 					resolved_at TEXT
 				)
 				""");
+
+		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS events (
+					event_id TEXT PRIMARY KEY,
+					seq INTEGER NOT NULL,
+					type TEXT NOT NULL,
+					agent_id TEXT,
+					conflict_id TEXT,
+					repo_path TEXT,
+					file_path TEXT,
+					message TEXT NOT NULL,
+					latency_ms INTEGER,
+					timestamp TEXT NOT NULL,
+					metadata_json TEXT
+				)
+				""");
+
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_events_seq ON events(seq)");
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_events_agent_seq ON events(agent_id, seq)");
+
+		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS snapshots (
+					snapshot_id TEXT PRIMARY KEY,
+					agent_id TEXT NOT NULL,
+					repo_path TEXT NOT NULL,
+					git_ref TEXT NOT NULL,
+					reason TEXT NOT NULL,
+					created_at TEXT NOT NULL,
+					file_summary TEXT
+				)
+				""");
+
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_snapshots_agent ON snapshots(agent_id, created_at)");
 	}
 
 	private void executePragma(String sql) {

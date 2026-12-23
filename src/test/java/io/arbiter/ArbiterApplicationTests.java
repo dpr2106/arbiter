@@ -64,6 +64,21 @@ class ArbiterApplicationTests {
 				"conflict_id", "repo_path", "file_path", "owner_agent_id", "colliding_agent_id",
 				"owner_range", "colliding_range", "owner_diff", "colliding_diff", "status", "detected_at", "resolved_at"
 		);
+
+		List<String> eventCols = jdbcTemplate.queryForList("PRAGMA table_info(events);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(eventCols).containsExactly(
+				"event_id", "seq", "type", "agent_id", "conflict_id", "repo_path", "file_path",
+				"message", "latency_ms", "timestamp", "metadata_json"
+		);
+
+		List<String> snapshotCols = jdbcTemplate.queryForList("PRAGMA table_info(snapshots);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(snapshotCols).containsExactly(
+				"snapshot_id", "agent_id", "repo_path", "git_ref", "reason", "created_at", "file_summary"
+		);
 	}
 
 	@Test

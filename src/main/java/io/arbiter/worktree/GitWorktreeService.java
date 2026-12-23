@@ -1,5 +1,7 @@
 package io.arbiter.worktree;
 
+import io.arbiter.events.ArbiterEventType;
+import io.arbiter.events.EventBus;
 import io.arbiter.lease.LeaseRegistry;
 import java.io.IOException;
 import java.io.InputStream;
@@ -13,6 +15,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -20,6 +23,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -38,18 +42,24 @@ public class GitWorktreeService {
 	private final Path worktreesRoot;
 	private final long gitTimeoutMs;
 	private final LeaseRegistry leaseRegistry;
+	private final EventBus eventBus;
+	private final ApplicationEventPublisher eventPublisher;
 
 	@Autowired
 	public GitWorktreeService(
 			JdbcTemplate jdbcTemplate,
 			@Value("${arbiter.worktrees-dir:.arbiter/worktrees}") String worktreesDir,
 			@Value("${arbiter.git.timeout-ms:30000}") long gitTimeoutMs,
-			LeaseRegistry leaseRegistry
+			LeaseRegistry leaseRegistry,
+			EventBus eventBus,
+			ApplicationEventPublisher eventPublisher
 	) {
 		this.jdbcTemplate = jdbcTemplate;
 		this.worktreesRoot = Path.of(worktreesDir).toAbsolutePath().normalize();
 		this.gitTimeoutMs = gitTimeoutMs;
 		this.leaseRegistry = leaseRegistry;
+		this.eventBus = eventBus;
+		this.eventPublisher = eventPublisher;
 	}
 
 	public GitWorktreeService(
@@ -57,7 +67,7 @@ public class GitWorktreeService {
 			String worktreesDir,
 			long gitTimeoutMs
 	) {
-		this(jdbcTemplate, worktreesDir, gitTimeoutMs, null);
+		this(jdbcTemplate, worktreesDir, gitTimeoutMs, null, null, null);
 	}
 
 	public List<AgentRecord> listAgents() {
@@ -65,6 +75,19 @@ public class GitWorktreeService {
 				"SELECT agent_id, repo_path, branch_name, worktree_path, status, created_at FROM agents ORDER BY created_at DESC",
 				GitWorktreeService::mapRow
 		);
+	}
+
+	public AgentRecord getAgent(String rawAgentId) {
+		String agentId = validateAgentId(rawAgentId);
+		List<AgentRecord> found = jdbcTemplate.query(
+				"SELECT agent_id, repo_path, branch_name, worktree_path, status, created_at FROM agents WHERE agent_id = ?",
+				GitWorktreeService::mapRow,
+				agentId
+		);
+		if (found.isEmpty()) {
+			throw new WorktreeException(HttpStatus.NOT_FOUND, "Agent not found: " + agentId);
+		}
+		return found.getFirst();
 	}
 
 	public AgentRecord createAgent(CreateAgentRequest request) {
@@ -134,58 +157,107 @@ public class GitWorktreeService {
 			throw new WorktreeException(HttpStatus.CONFLICT, "Agent already exists: " + agentId, ex);
 		}
 
+		if (eventBus != null) {
+			eventBus.emit(
+					ArbiterEventType.AGENT_CREATED,
+					record.agentId(),
+					null,
+					record.repoPath(),
+					null,
+					"Created worktree for agent " + record.agentId() + " on branch " + record.branchName(),
+					null,
+					Map.of("branchName", record.branchName(), "worktreePath", record.worktreePath())
+			);
+		}
+
 		return record;
 	}
 
 	public void deleteAgent(String rawAgentId) {
-		String agentId = validateAgentId(rawAgentId);
-		List<AgentRecord> found = jdbcTemplate.query(
-				"SELECT agent_id, repo_path, branch_name, worktree_path, status, created_at FROM agents WHERE agent_id = ?",
-				GitWorktreeService::mapRow,
-				agentId
-		);
-		if (found.isEmpty()) {
-			throw new WorktreeException(HttpStatus.NOT_FOUND, "Agent not found: " + agentId);
-		}
-
-		AgentRecord agent = found.getFirst();
+		AgentRecord agent = getAgent(rawAgentId);
+		String agentId = agent.agentId();
 		Path repoRoot = Path.of(agent.repoPath());
 		Path worktreePath = Path.of(agent.worktreePath());
 
-		if (Files.isDirectory(repoRoot)) {
-			GitResult removeResult = runGit(repoRoot, List.of("worktree", "remove", "--force", worktreePath.toString()));
-			if (removeResult.exitCode() != 0 && !isMissingWorktreeMessage(removeResult.output())) {
-				throw new WorktreeException(
-						HttpStatus.CONFLICT,
-						"Failed to remove git worktree: " + removeResult.output()
-				);
-			}
-
-			GitResult pruneResult = runGit(repoRoot, List.of("worktree", "prune"));
-			if (pruneResult.exitCode() != 0) {
-				throw new WorktreeException(
-						HttpStatus.CONFLICT,
-						"Failed to prune git worktrees: " + pruneResult.output()
-				);
-			}
-
-			GitResult branchResult = runGit(repoRoot, List.of("branch", "-D", agent.branchName()));
-			if (branchResult.exitCode() != 0 && !isMissingBranchMessage(branchResult.output())) {
-				throw new WorktreeException(
-						HttpStatus.CONFLICT,
-						"Failed to delete branch " + agent.branchName() + ": " + branchResult.output()
-				);
-			}
+		if (eventPublisher != null) {
+			eventPublisher.publishEvent(new AgentDeletingEvent(agentId, agent.repoPath(), agent.worktreePath()));
 		}
 
-		if (leaseRegistry != null) {
-			leaseRegistry.releaseAgentLeases(agentId);
+		try {
+			if (Files.isDirectory(repoRoot)) {
+				GitResult removeResult = removeWorktreeWithRetry(repoRoot, worktreePath);
+				if (removeResult.exitCode() != 0 && !isMissingWorktreeMessage(removeResult.output())) {
+					throw new WorktreeException(
+							HttpStatus.CONFLICT,
+							"Failed to remove git worktree: " + removeResult.output()
+					);
+				}
+
+				GitResult pruneResult = runGit(repoRoot, List.of("worktree", "prune"));
+				if (pruneResult.exitCode() != 0) {
+					throw new WorktreeException(
+							HttpStatus.CONFLICT,
+							"Failed to prune git worktrees: " + pruneResult.output()
+					);
+				}
+
+				GitResult branchResult = runGit(repoRoot, List.of("branch", "-D", agent.branchName()));
+				if (branchResult.exitCode() != 0 && !isMissingBranchMessage(branchResult.output())) {
+					throw new WorktreeException(
+							HttpStatus.CONFLICT,
+							"Failed to delete branch " + agent.branchName() + ": " + branchResult.output()
+					);
+				}
+			}
+
+			if (leaseRegistry != null) {
+				leaseRegistry.releaseAgentLeases(agentId);
+			}
+			jdbcTemplate.update("DELETE FROM agents WHERE agent_id = ?", agentId);
+
+			if (eventBus != null) {
+				eventBus.emit(
+						ArbiterEventType.AGENT_KILLED,
+						agentId,
+						null,
+						agent.repoPath(),
+						null,
+						"Killed and cleaned up agent " + agentId,
+						null,
+						Map.of("branchName", agent.branchName())
+				);
+			}
+		} finally {
+			if (eventPublisher != null) {
+				eventPublisher.publishEvent(new AgentDeletedEvent(agentId));
+			}
 		}
-		jdbcTemplate.update("DELETE FROM agents WHERE agent_id = ?", agentId);
+	}
+
+	private GitResult removeWorktreeWithRetry(Path repoRoot, Path worktreePath) {
+		GitResult first = runGit(repoRoot, List.of("worktree", "remove", "--force", worktreePath.toString()));
+		if (first.exitCode() == 0 || isMissingWorktreeMessage(first.output())) {
+			return first;
+		}
+		String lower = first.output().toLowerCase(Locale.ROOT);
+		if (lower.contains("permission denied") || lower.contains("unable to unlink")) {
+			try {
+				Thread.sleep(150);
+			} catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+				return first;
+			}
+			return runGit(repoRoot, List.of("worktree", "remove", "--force", worktreePath.toString()));
+		}
+		return first;
 	}
 
 	public GitResult runGitCommand(Path workingDir, List<String> args) {
 		return runGit(workingDir, args);
+	}
+
+	public GitResult runGitCommand(Path workingDir, Map<String, String> extraEnv, List<String> args) {
+		return runGit(workingDir, extraEnv, args);
 	}
 
 	private Path resolveCanonicalRepoRoot(Path requestedRepoDir) {
@@ -332,7 +404,14 @@ public class GitWorktreeService {
 	}
 
 	protected GitResult runGit(Path workingDir, List<String> args) {
+		return runGit(workingDir, null, args);
+	}
+
+	protected GitResult runGit(Path workingDir, Map<String, String> extraEnv, List<String> args) {
 		ProcessBuilder pb = createGitProcessBuilder(workingDir, args);
+		if (extraEnv != null && !extraEnv.isEmpty()) {
+			pb.environment().putAll(extraEnv);
+		}
 
 		Process process;
 		try {
