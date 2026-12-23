@@ -7,6 +7,7 @@ import io.arbiter.lease.LeaseRecord;
 import io.arbiter.lease.LeaseRegistry;
 import io.arbiter.lease.WorktreeWatcherService;
 import io.arbiter.runner.AgentRunnerService;
+import io.arbiter.semantic.SymbolLeaseRegistry;
 import io.arbiter.snapshot.SnapshotService;
 import io.arbiter.worktree.AgentRecord;
 import io.arbiter.worktree.CreateAgentRequest;
@@ -20,6 +21,7 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -44,6 +46,7 @@ public class DemoSimulatorService {
 
 	private final GitWorktreeService gitWorktreeService;
 	private final LeaseRegistry leaseRegistry;
+	private final SymbolLeaseRegistry symbolLeaseRegistry;
 	private final WorktreeWatcherService worktreeWatcherService;
 	private final AgentRunnerService agentRunnerService;
 	private final SnapshotService snapshotService;
@@ -54,6 +57,7 @@ public class DemoSimulatorService {
 	public DemoSimulatorService(
 			GitWorktreeService gitWorktreeService,
 			LeaseRegistry leaseRegistry,
+			SymbolLeaseRegistry symbolLeaseRegistry,
 			WorktreeWatcherService worktreeWatcherService,
 			AgentRunnerService agentRunnerService,
 			SnapshotService snapshotService,
@@ -63,6 +67,7 @@ public class DemoSimulatorService {
 	) {
 		this.gitWorktreeService = gitWorktreeService;
 		this.leaseRegistry = leaseRegistry;
+		this.symbolLeaseRegistry = symbolLeaseRegistry;
 		this.worktreeWatcherService = worktreeWatcherService;
 		this.agentRunnerService = agentRunnerService;
 		this.snapshotService = snapshotService;
@@ -87,6 +92,20 @@ public class DemoSimulatorService {
 	}
 
 	public synchronized DemoStartResponse startDemo() {
+		return startDemo("line");
+	}
+
+	public synchronized DemoStartResponse startDemo(String rawScenario) {
+		String scenario = (rawScenario == null || rawScenario.isBlank())
+				? "line"
+				: rawScenario.trim().toLowerCase(Locale.ROOT);
+		if (!"line".equals(scenario) && !"semantic".equals(scenario)) {
+			throw new WorktreeException(
+					HttpStatus.BAD_REQUEST,
+					"Invalid demo scenario (expected 'line' or 'semantic'): " + rawScenario
+			);
+		}
+
 		List<AgentRecord> existing = gitWorktreeService.listAgents().stream()
 				.filter(agent -> DEMO_AGENT_IDS.contains(agent.agentId()))
 				.toList();
@@ -110,9 +129,9 @@ public class DemoSimulatorService {
 				null,
 				repoPath,
 				null,
-				"Started 3-agent deterministic demo in " + repoPath,
+				"Started 3-agent deterministic demo (" + scenario + ") in " + repoPath,
 				null,
-				Map.of("agents", DEMO_AGENT_IDS)
+				Map.of("agents", DEMO_AGENT_IDS, "scenario", scenario)
 		);
 
 		CountDownLatch gammaDone = new CountDownLatch(1);
@@ -120,6 +139,46 @@ public class DemoSimulatorService {
 		CountDownLatch betaFrozen = new CountDownLatch(1);
 		AtomicReference<Throwable> failure = new AtomicReference<>();
 
+		if ("semantic".equals(scenario)) {
+			runSemanticScenario(alpha, beta, gamma, alphaReady, gammaDone, betaFrozen, failure);
+		} else {
+			runLineScenario(alpha, beta, gamma, alphaReady, gammaDone, betaFrozen, failure);
+		}
+
+		awaitLatch(alphaReady, "agent-alpha", failure);
+		awaitLatch(gammaDone, "agent-gamma", failure);
+		awaitLatch(betaFrozen, "agent-beta", failure);
+
+		if (failure.get() != null) {
+			throw new WorktreeException(
+					HttpStatus.INTERNAL_SERVER_ERROR,
+					"Demo execution failed: " + failure.get().getMessage(),
+					failure.get()
+			);
+		}
+
+		awaitFinalDemoStates(alpha.repoPath());
+
+		return new DemoStartResponse(
+				"RUNNING",
+				repoPath,
+				gitWorktreeService.listAgents().stream()
+						.filter(a -> DEMO_AGENT_IDS.contains(a.agentId()))
+						.toList(),
+				leaseRegistry.listLeases(),
+				leaseRegistry.listConflicts("OPEN")
+		);
+	}
+
+	private void runLineScenario(
+			AgentRecord alpha,
+			AgentRecord beta,
+			AgentRecord gamma,
+			CountDownLatch alphaReady,
+			CountDownLatch gammaDone,
+			CountDownLatch betaFrozen,
+			AtomicReference<Throwable> failure
+	) {
 		agentRunnerService.submitAgentTask(ALPHA_ID, ctx -> {
 			try {
 				ctx.log("Editing AuthService.java lines 10-25 (token validation)");
@@ -174,34 +233,85 @@ public class DemoSimulatorService {
 				betaFrozen.countDown();
 			}
 
-			// Cooperatively pause if auto-frozen by collision detection.
 			ctx.checkpoint();
 			ctx.log("agent-beta resumed after conflict resolution");
 		}, false);
+	}
 
-		awaitLatch(alphaReady, "agent-alpha", failure);
-		awaitLatch(gammaDone, "agent-gamma", failure);
-		awaitLatch(betaFrozen, "agent-beta", failure);
+	private void runSemanticScenario(
+			AgentRecord alpha,
+			AgentRecord beta,
+			AgentRecord gamma,
+			CountDownLatch alphaReady,
+			CountDownLatch gammaDone,
+			CountDownLatch betaFrozen,
+			AtomicReference<Throwable> failure
+	) {
+		agentRunnerService.submitAgentTask(ALPHA_ID, ctx -> {
+			try {
+				ctx.log("Updating AuthService.authenticate(String, String) -> 3 params (boolean mfaVerified)");
+				Path authFile = Path.of(alpha.worktreePath()).resolve("AuthService.java");
+				String content = Files.readString(authFile).replace(
+						"public boolean authenticate(String user, String pass) {\n        return user != null && !user.isBlank() && pass != null;",
+						"public boolean authenticate(String user, String pass, boolean mfaVerified) {\n        return mfaVerified && user != null && !user.isBlank() && pass != null;"
+				);
+				Files.writeString(authFile, content);
+				worktreeWatcherService.triggerScan();
+				ctx.log("AuthService.authenticate signature change recorded; remaining ACTIVE");
+			} catch (Throwable t) {
+				failure.compareAndSet(null, t);
+				throw t;
+			} finally {
+				alphaReady.countDown();
+			}
+		}, false);
 
-		if (failure.get() != null) {
-			throw new WorktreeException(
-					HttpStatus.INTERNAL_SERVER_ERROR,
-					"Demo execution failed: " + failure.get().getMessage(),
-					failure.get()
-			);
-		}
+		agentRunnerService.submitAgentTask(GAMMA_ID, ctx -> {
+			try {
+				ctx.log("Editing PaymentService.java lines 12-20 (no signature or symbol conflict)");
+				Path paymentFile = Path.of(gamma.worktreePath()).resolve("PaymentService.java");
+				writeLinesEdit(paymentFile, 12, 20, "// [agent-gamma] added idempotency header check");
+				worktreeWatcherService.triggerScan();
+				ctx.log("PaymentService.java changes verified without conflict");
+			} catch (Throwable t) {
+				failure.compareAndSet(null, t);
+				throw t;
+			} finally {
+				gammaDone.countDown();
+			}
+		}, true);
 
-		awaitFinalDemoStates(alpha.repoPath());
+		agentRunnerService.submitAgentTask(BETA_ID, ctx -> {
+			try {
+				ctx.log("Waiting for agent-alpha signature change on AuthService.authenticate");
+				long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+				while (!symbolLeaseRegistry.hasSignatureChange(ALPHA_ID, alpha.repoPath(), "authenticate")) {
+					ctx.checkpoint();
+					if (System.nanoTime() > deadline) {
+						throw new IllegalStateException("Timed out waiting for agent-alpha signature change on authenticate");
+					}
+					Thread.sleep(20);
+				}
 
-		return new DemoStartResponse(
-				"RUNNING",
-				repoPath,
-				gitWorktreeService.listAgents().stream()
-						.filter(a -> DEMO_AGENT_IDS.contains(a.agentId()))
-						.toList(),
-				leaseRegistry.listLeases(),
-				leaseRegistry.listConflicts("OPEN")
-		);
+				ctx.checkpoint();
+				ctx.log("Editing OrderController.java to call 2-arg authService.authenticate(customerId, orderId)");
+				Path controllerFile = Path.of(beta.worktreePath()).resolve("OrderController.java");
+				String content = Files.readString(controllerFile).replace(
+						"        String summary = customerId + \":\" + total;",
+						"        boolean ok = authService.authenticate(customerId, orderId);\n        String summary = customerId + \":\" + total + \":\" + ok;"
+				);
+				Files.writeString(controllerFile, content);
+				worktreeWatcherService.triggerScan();
+			} catch (Throwable t) {
+				failure.compareAndSet(null, t);
+				throw t;
+			} finally {
+				betaFrozen.countDown();
+			}
+
+			ctx.checkpoint();
+			ctx.log("agent-beta resumed after SIGNATURE_DRIFT resolution");
+		}, false);
 	}
 
 	public synchronized DemoResetResponse resetDemo() {
@@ -210,6 +320,7 @@ public class DemoSimulatorService {
 				: sandboxDir.toString().replace('\\', '/').toLowerCase();
 
 		for (String agentId : DEMO_AGENT_IDS) {
+			symbolLeaseRegistry.purgeAgent(agentId);
 			try {
 				gitWorktreeService.deleteAgent(agentId);
 			} catch (WorktreeException ex) {
@@ -410,6 +521,10 @@ public class DemoSimulatorService {
 
 				    public int activeSessionCount() {
 				        return activeSessions.size();
+				    }
+
+				    public boolean authenticate(String user, String pass) {
+				        return user != null && !user.isBlank() && pass != null;
 				    }
 				}
 				""";

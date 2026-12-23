@@ -2,6 +2,8 @@ package io.arbiter.lease;
 
 import io.arbiter.lease.DiffHunkParser.ParsedFileChange;
 import io.arbiter.lease.LeaseRegistry.SyncResult;
+import io.arbiter.semantic.SemanticCollision;
+import io.arbiter.semantic.SemanticConflictAnalyzer;
 import io.arbiter.worktree.AgentDeletedEvent;
 import io.arbiter.worktree.AgentDeletingEvent;
 import io.arbiter.worktree.AgentRecord;
@@ -13,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -45,6 +48,7 @@ public class WorktreeWatcherService implements ApplicationRunner {
 
 	private final GitWorktreeService gitWorktreeService;
 	private final LeaseRegistry leaseRegistry;
+	private final SemanticConflictAnalyzer semanticConflictAnalyzer;
 	private final ApplicationEventPublisher eventPublisher;
 	private final long pollIntervalMs;
 	private final boolean enabled;
@@ -57,12 +61,14 @@ public class WorktreeWatcherService implements ApplicationRunner {
 	public WorktreeWatcherService(
 			GitWorktreeService gitWorktreeService,
 			LeaseRegistry leaseRegistry,
+			SemanticConflictAnalyzer semanticConflictAnalyzer,
 			ApplicationEventPublisher eventPublisher,
 			@Value("${arbiter.watcher.poll-interval-ms:2000}") long pollIntervalMs,
 			@Value("${arbiter.watcher.enabled:true}") boolean enabled
 	) {
 		this.gitWorktreeService = gitWorktreeService;
 		this.leaseRegistry = leaseRegistry;
+		this.semanticConflictAnalyzer = semanticConflictAnalyzer;
 		this.eventPublisher = eventPublisher;
 		this.pollIntervalMs = Math.max(50L, pollIntervalMs);
 		this.enabled = enabled;
@@ -218,9 +224,19 @@ public class WorktreeWatcherService implements ApplicationRunner {
 
 		List<ParsedFileChange> changes = DiffHunkParser.parse(diffResult.output(), statusResult.output());
 		SyncResult syncResult = leaseRegistry.syncAgentWatchedChanges(agent.agentId(), agent.repoPath(), changes);
+
+		List<ConflictRecord> allNewConflicts = new ArrayList<>(syncResult.newlyDetectedConflicts());
+		if (semanticConflictAnalyzer != null) {
+			List<SemanticCollision> semanticCollisions =
+					semanticConflictAnalyzer.analyze(agent, changes, leaseRegistry.listLeases());
+			if (!semanticCollisions.isEmpty()) {
+				allNewConflicts.addAll(leaseRegistry.recordSemanticCollisions(semanticCollisions));
+			}
+		}
+
 		lastHashByAgent.put(agent.agentId(), stateToken);
 
-		for (ConflictRecord conflict : syncResult.newlyDetectedConflicts()) {
+		for (ConflictRecord conflict : allNewConflicts) {
 			eventPublisher.publishEvent(new CollisionDetectedEvent(conflict, scanStartNanos));
 		}
 	}

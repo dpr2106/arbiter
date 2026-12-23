@@ -31,8 +31,11 @@ public class ConflictController {
 	}
 
 	@GetMapping
-	public List<ConflictRecord> listConflicts(@RequestParam(required = false) String status) {
-		return leaseRegistry.listConflicts(status);
+	public List<ConflictRecord> listConflicts(
+			@RequestParam(required = false) String status,
+			@RequestParam(required = false) String type
+	) {
+		return leaseRegistry.listConflicts(status, type);
 	}
 
 	@PostMapping("/{conflictId}/resolve")

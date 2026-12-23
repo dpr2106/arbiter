@@ -62,7 +62,16 @@ class ArbiterApplicationTests {
 				.toList();
 		assertThat(conflictCols).containsExactly(
 				"conflict_id", "repo_path", "file_path", "owner_agent_id", "colliding_agent_id",
-				"owner_range", "colliding_range", "owner_diff", "colliding_diff", "status", "detected_at", "resolved_at"
+				"owner_range", "colliding_range", "owner_diff", "colliding_diff", "status", "detected_at", "resolved_at",
+				"conflict_type", "symbol_name", "related_file_path", "severity"
+		);
+
+		List<String> symbolLeaseCols = jdbcTemplate.queryForList("PRAGMA table_info(symbol_leases);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(symbolLeaseCols).containsExactly(
+				"symbol_lease_id", "agent_id", "repo_path", "file_path", "symbol_name", "symbol_kind",
+				"signature", "param_count", "start_line", "end_line", "updated_at"
 		);
 
 		List<String> eventCols = jdbcTemplate.queryForList("PRAGMA table_info(events);").stream()
