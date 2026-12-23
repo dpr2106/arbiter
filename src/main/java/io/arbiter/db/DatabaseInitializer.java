@@ -1,6 +1,10 @@
 package io.arbiter.db;
 
 import java.sql.Statement;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.Ordered;
@@ -9,8 +13,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
- * Initializes SQLite connection PRAGMAs (WAL mode, busy timeout, foreign keys)
- * and ensures core schema tables exist on application startup.
+ * Initializes SQLite connection PRAGMAs (WAL mode, busy timeout, foreign keys),
+ * creates core schema tables, and applies idempotent column migrations.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -70,6 +74,27 @@ public class DatabaseInitializer implements ApplicationRunner {
 				)
 				""");
 
+		migrateConflictsColumns();
+
+		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS symbol_leases (
+					symbol_lease_id TEXT PRIMARY KEY,
+					agent_id TEXT NOT NULL,
+					repo_path TEXT NOT NULL,
+					file_path TEXT NOT NULL,
+					symbol_name TEXT NOT NULL,
+					symbol_kind TEXT NOT NULL,
+					signature TEXT NOT NULL,
+					param_count INTEGER NOT NULL,
+					start_line INTEGER NOT NULL,
+					end_line INTEGER NOT NULL,
+					updated_at TEXT NOT NULL,
+					FOREIGN KEY (agent_id) REFERENCES agents(agent_id) ON DELETE CASCADE
+				)
+				""");
+
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_symbol_leases_repo_file ON symbol_leases(repo_path, file_path)");
+
 		jdbcTemplate.execute("""
 				CREATE TABLE IF NOT EXISTS events (
 					event_id TEXT PRIMARY KEY,
@@ -102,6 +127,24 @@ public class DatabaseInitializer implements ApplicationRunner {
 				""");
 
 		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_snapshots_agent ON snapshots(agent_id, created_at)");
+	}
+
+	private void migrateConflictsColumns() {
+		Set<String> existingColumns = new HashSet<>(jdbcTemplate.query(
+				"PRAGMA table_info(conflicts);",
+				(rs, rowNum) -> rs.getString("name").toLowerCase(Locale.ROOT)
+		));
+
+		addColumnIfMissing(existingColumns, "conflict_type", "TEXT NOT NULL DEFAULT 'LINE_HUNK'");
+		addColumnIfMissing(existingColumns, "symbol_name", "TEXT");
+		addColumnIfMissing(existingColumns, "related_file_path", "TEXT");
+		addColumnIfMissing(existingColumns, "severity", "TEXT NOT NULL DEFAULT 'HIGH'");
+	}
+
+	private void addColumnIfMissing(Set<String> existingColumns, String columnName, String definition) {
+		if (!existingColumns.contains(columnName.toLowerCase(Locale.ROOT))) {
+			jdbcTemplate.execute("ALTER TABLE conflicts ADD COLUMN " + columnName + " " + definition);
+		}
 	}
 
 	private void executePragma(String sql) {
