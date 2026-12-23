@@ -19,8 +19,8 @@ class GitWorktreeServiceTest {
 				// Spawn a cross-platform sleeping Java process via Ping/cmd or java -version? Use Ping on Windows or sleep.
 				String os = System.getProperty("os.name", "").toLowerCase();
 				ProcessBuilder pb = os.contains("win")
-						? new ProcessBuilder("cmd.exe", "/c", "ping -n 6 127.0.0.1 >nul")
-						: new ProcessBuilder("sh", "-c", "sleep 5");
+						? new ProcessBuilder("ping", "-n", "6", "127.0.0.1")
+						: new ProcessBuilder("sleep", "5");
 				pb.directory(workingDir.toFile());
 				pb.redirectErrorStream(true);
 				return pb;
