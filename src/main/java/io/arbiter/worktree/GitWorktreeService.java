@@ -2,6 +2,7 @@ package io.arbiter.worktree;
 
 import io.arbiter.events.ArbiterEventType;
 import io.arbiter.events.EventBus;
+import io.arbiter.lease.DiffHunkParser;
 import io.arbiter.lease.LeaseRegistry;
 import java.io.IOException;
 import java.io.InputStream;
@@ -273,6 +274,89 @@ public class GitWorktreeService {
 
 	public GitResult runGitCommand(Path workingDir, List<String> args) {
 		return runGit(workingDir, args);
+	}
+
+	/**
+	 * Resolves the repository-exact relative path (matching Windows case/quoting) and restores a
+	 * tracked file to {@code HEAD} or deletes an untracked file inside {@code worktreePath}.
+	 */
+	public void rollbackFileInWorktree(Path worktreePath, String normalizedFilePath) {
+		if (worktreePath == null || !Files.isDirectory(worktreePath)
+				|| normalizedFilePath == null || normalizedFilePath.isBlank()) {
+			return;
+		}
+		String actualRelPath = resolveActualRepoRelativePath(worktreePath, normalizedFilePath);
+		Path normalizedWorktree = worktreePath.toAbsolutePath().normalize();
+		Path resolvedTarget = normalizedWorktree.resolve(actualRelPath).normalize();
+		if (!resolvedTarget.startsWith(normalizedWorktree) || resolvedTarget.equals(normalizedWorktree)) {
+			throw new WorktreeException(HttpStatus.BAD_REQUEST, "Invalid rollback target path: " + normalizedFilePath);
+		}
+
+		GitResult trackedCheck = runGit(
+				worktreePath,
+				List.of("ls-files", "--error-unmatch", "--", actualRelPath)
+		);
+
+		if (trackedCheck.exitCode() == 0) {
+			runGit(worktreePath, List.of("reset", "--quiet", "HEAD", "--", actualRelPath));
+			GitResult checkout = runGit(
+					worktreePath,
+					List.of("checkout", "HEAD", "--", actualRelPath)
+			);
+			if (checkout.exitCode() != 0) {
+				throw new WorktreeException(
+						HttpStatus.CONFLICT,
+						"Failed to rollback file " + actualRelPath + ": " + checkout.output()
+				);
+			}
+			return;
+		}
+
+		try {
+			Files.deleteIfExists(resolvedTarget);
+		} catch (IOException ex) {
+			throw new WorktreeException(
+					HttpStatus.CONFLICT,
+					"Failed to delete untracked file " + actualRelPath,
+					ex
+			);
+		}
+	}
+
+	private String resolveActualRepoRelativePath(Path worktreePath, String normalizedFilePath) {
+		GitResult status = runGit(worktreePath, List.of("status", "--porcelain", "-uall"));
+		if (status.exitCode() == 0 && !status.output().isBlank()) {
+			for (String line : status.output().split("\\r?\\n")) {
+				String candidate = extractPorcelainPath(line);
+				if (candidate != null && candidate.equalsIgnoreCase(normalizedFilePath)) {
+					return candidate;
+				}
+			}
+		}
+
+		GitResult lsFiles = runGit(worktreePath, List.of("ls-files"));
+		if (lsFiles.exitCode() == 0 && !lsFiles.output().isBlank()) {
+			for (String line : lsFiles.output().split("\\r?\\n")) {
+				String candidate = DiffHunkParser.cleanGitPath(line).replace('\\', '/');
+				if (candidate.equalsIgnoreCase(normalizedFilePath)) {
+					return candidate;
+				}
+			}
+		}
+
+		return normalizedFilePath;
+	}
+
+	private static String extractPorcelainPath(String line) {
+		if (line == null || line.length() < 4) {
+			return null;
+		}
+		String raw = line.substring(3).trim();
+		int renameSep = raw.indexOf(" -> ");
+		if (renameSep >= 0) {
+			raw = raw.substring(renameSep + 4).trim();
+		}
+		return DiffHunkParser.cleanGitPath(raw).replace('\\', '/');
 	}
 
 	public GitResult runGitCommand(Path workingDir, Map<String, String> extraEnv, List<String> args) {

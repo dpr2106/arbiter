@@ -349,6 +349,25 @@ public class PolicyViolationRegistry implements ApplicationRunner {
 		}
 	}
 
+	public int purgeRepo(String repoPath) {
+		if (repoPath == null || repoPath.isBlank()) {
+			return 0;
+		}
+		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
+		lock.writeLock().lock();
+		try {
+			Integer deleted = transactionTemplate.execute(status -> jdbcTemplate.update(
+					"DELETE FROM policy_violations WHERE repo_path = ?",
+					normRepo
+			));
+			violationsById.entrySet().removeIf(entry -> normRepo.equals(entry.getValue().repoPath()));
+			openViolationIdByKey.keySet().removeIf(key -> normRepo.equals(key.repoKey()));
+			return deleted != null ? deleted : 0;
+		} finally {
+			lock.writeLock().unlock();
+		}
+	}
+
 	public int purgeAll() {
 		lock.writeLock().lock();
 		try {

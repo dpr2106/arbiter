@@ -13,7 +13,6 @@ import io.arbiter.worktree.AgentRecord;
 import io.arbiter.worktree.GitWorktreeService;
 import io.arbiter.worktree.GitWorktreeService.GitResult;
 import io.arbiter.worktree.WorktreeException;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -117,7 +116,7 @@ public class ConflictResolutionService {
 
 		Path collidingWt = Path.of(colliding.worktreePath());
 		String targetFile = resolveRollbackTargetFile(collidingWt, conflict);
-		rollbackFileInWorktree(collidingWt, targetFile);
+		gitWorktreeService.rollbackFileInWorktree(collidingWt, targetFile);
 		leaseRegistry.releaseAgentFileLeases(colliding.agentId(), conflict.repoPath(), targetFile);
 		symbolLeaseRegistry.removeAgentFileState(colliding.agentId(), conflict.repoPath(), targetFile);
 		leaseRegistry.markConflictResolved(conflict.conflictId());
@@ -161,7 +160,7 @@ public class ConflictResolutionService {
 		} else {
 			leaseRegistry.releaseAgentFileLeases(owner.agentId(), conflict.repoPath(), ownerTargetFile);
 		}
-		rollbackFileInWorktree(ownerWt, ownerTargetFile);
+		gitWorktreeService.rollbackFileInWorktree(ownerWt, ownerTargetFile);
 		symbolLeaseRegistry.removeAgentFileState(owner.agentId(), conflict.repoPath(), ownerTargetFile);
 		worktreeWatcherService.refreshAgentHash(owner.agentId());
 		agentRunnerService.freezeAgent(
@@ -218,67 +217,6 @@ public class ConflictResolutionService {
 		leaseRegistry.markConflictResolved(conflict.conflictId());
 		leaseRegistry.suppressResolvedConflict(conflict);
 		return null;
-	}
-
-	private void rollbackFileInWorktree(Path worktreePath, String normalizedFilePath) {
-		if (!Files.isDirectory(worktreePath)) {
-			return;
-		}
-		String actualRelPath = resolveActualRepoRelativePath(worktreePath, normalizedFilePath);
-
-		GitResult trackedCheck = gitWorktreeService.runGitCommand(
-				worktreePath,
-				List.of("ls-files", "--error-unmatch", "--", actualRelPath)
-		);
-
-		if (trackedCheck.exitCode() == 0) {
-			gitWorktreeService.runGitCommand(worktreePath, List.of("reset", "--quiet", "HEAD", "--", actualRelPath));
-			GitResult checkout = gitWorktreeService.runGitCommand(
-					worktreePath,
-					List.of("checkout", "HEAD", "--", actualRelPath)
-			);
-			if (checkout.exitCode() != 0) {
-				throw new WorktreeException(
-						HttpStatus.CONFLICT,
-						"Failed to rollback file " + actualRelPath + ": " + checkout.output()
-				);
-			}
-			return;
-		}
-
-		try {
-			Files.deleteIfExists(worktreePath.resolve(actualRelPath));
-		} catch (IOException ex) {
-			throw new WorktreeException(
-					HttpStatus.CONFLICT,
-					"Failed to delete untracked colliding file " + actualRelPath,
-					ex
-			);
-		}
-	}
-
-	private String resolveActualRepoRelativePath(Path worktreePath, String normalizedFilePath) {
-		GitResult status = gitWorktreeService.runGitCommand(worktreePath, List.of("status", "--porcelain", "-uall"));
-		if (status.exitCode() == 0 && !status.output().isBlank()) {
-			for (String line : status.output().split("\\r?\\n")) {
-				String candidate = extractPorcelainPath(line);
-				if (candidate != null && candidate.equalsIgnoreCase(normalizedFilePath)) {
-					return candidate;
-				}
-			}
-		}
-
-		GitResult lsFiles = gitWorktreeService.runGitCommand(worktreePath, List.of("ls-files"));
-		if (lsFiles.exitCode() == 0 && !lsFiles.output().isBlank()) {
-			for (String line : lsFiles.output().split("\\r?\\n")) {
-				String candidate = DiffHunkParser.cleanGitPath(line).replace('\\', '/');
-				if (candidate.equalsIgnoreCase(normalizedFilePath)) {
-					return candidate;
-				}
-			}
-		}
-
-		return normalizedFilePath;
 	}
 
 	private static String extractPorcelainPath(String line) {

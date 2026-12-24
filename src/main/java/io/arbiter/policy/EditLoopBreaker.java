@@ -322,6 +322,25 @@ public class EditLoopBreaker implements ApplicationRunner {
 		}
 	}
 
+	public int purgeRepo(String repoPath) {
+		if (repoPath == null || repoPath.isBlank()) {
+			return 0;
+		}
+		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
+		lock.writeLock().lock();
+		try {
+			Integer deleted = transactionTemplate.execute(status -> jdbcTemplate.update(
+					"DELETE FROM agent_edit_history WHERE repo_path = ?",
+					normRepo
+			));
+			windowByFile.keySet().removeIf(key -> normRepo.equals(key.repoKey()));
+			lastHashByFile.keySet().removeIf(key -> normRepo.equals(key.repoKey()));
+			return deleted != null ? deleted : 0;
+		} finally {
+			lock.writeLock().unlock();
+		}
+	}
+
 	public int purgeAll() {
 		lock.writeLock().lock();
 		try {

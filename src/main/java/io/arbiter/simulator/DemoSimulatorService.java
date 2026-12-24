@@ -6,6 +6,8 @@ import io.arbiter.lease.ConflictRecord;
 import io.arbiter.lease.LeaseRecord;
 import io.arbiter.lease.LeaseRegistry;
 import io.arbiter.lease.WorktreeWatcherService;
+import io.arbiter.policy.EditLoopBreaker;
+import io.arbiter.policy.PolicyViolationRegistry;
 import io.arbiter.runner.AgentRunnerService;
 import io.arbiter.semantic.SymbolLeaseRegistry;
 import io.arbiter.snapshot.SnapshotService;
@@ -47,6 +49,8 @@ public class DemoSimulatorService {
 	private final GitWorktreeService gitWorktreeService;
 	private final LeaseRegistry leaseRegistry;
 	private final SymbolLeaseRegistry symbolLeaseRegistry;
+	private final PolicyViolationRegistry policyViolationRegistry;
+	private final EditLoopBreaker editLoopBreaker;
 	private final WorktreeWatcherService worktreeWatcherService;
 	private final AgentRunnerService agentRunnerService;
 	private final SnapshotService snapshotService;
@@ -58,6 +62,8 @@ public class DemoSimulatorService {
 			GitWorktreeService gitWorktreeService,
 			LeaseRegistry leaseRegistry,
 			SymbolLeaseRegistry symbolLeaseRegistry,
+			PolicyViolationRegistry policyViolationRegistry,
+			EditLoopBreaker editLoopBreaker,
 			WorktreeWatcherService worktreeWatcherService,
 			AgentRunnerService agentRunnerService,
 			SnapshotService snapshotService,
@@ -68,6 +74,8 @@ public class DemoSimulatorService {
 		this.gitWorktreeService = gitWorktreeService;
 		this.leaseRegistry = leaseRegistry;
 		this.symbolLeaseRegistry = symbolLeaseRegistry;
+		this.policyViolationRegistry = policyViolationRegistry;
+		this.editLoopBreaker = editLoopBreaker;
 		this.worktreeWatcherService = worktreeWatcherService;
 		this.agentRunnerService = agentRunnerService;
 		this.snapshotService = snapshotService;
@@ -338,6 +346,12 @@ public class DemoSimulatorService {
 				ALPHA_ID, BETA_ID, GAMMA_ID
 		);
 		leaseRegistry.clearResolvedSuppressions(normSandbox, DEMO_AGENT_IDS);
+		policyViolationRegistry.purgeRepo(normSandbox);
+		editLoopBreaker.purgeRepo(normSandbox);
+		for (String agentId : DEMO_AGENT_IDS) {
+			policyViolationRegistry.purgeAgent(agentId);
+			editLoopBreaker.purgeAgent(agentId);
+		}
 
 		deleteDirectoryQuietly(sandboxDir);
 
