@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -48,6 +49,7 @@ public class PolicyViolationRegistry implements ApplicationRunner {
 	private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
 	private final Map<String, PolicyViolationRecord> violationsById = new LinkedHashMap<>();
 	private final Map<DedupeKey, String> openViolationIdByKey = new HashMap<>();
+	private final Set<DedupeKey> suppressedDismissedKeys = new HashSet<>();
 
 	@Autowired
 	public PolicyViolationRegistry(
@@ -80,6 +82,7 @@ public class PolicyViolationRegistry implements ApplicationRunner {
 		try {
 			violationsById.clear();
 			openViolationIdByKey.clear();
+			suppressedDismissedKeys.clear();
 
 			List<PolicyViolationRecord> rows = jdbcTemplate.query(
 					"""
@@ -111,11 +114,13 @@ public class PolicyViolationRegistry implements ApplicationRunner {
 						row.resolvedAt()
 				);
 				violationsById.put(normalized.violationId(), normalized);
+				DedupeKey key = new DedupeKey(
+						normRepo, normalized.agentId(), normalized.ruleType(), normalized.fingerprint()
+				);
 				if ("OPEN".equalsIgnoreCase(normalized.status())) {
-					openViolationIdByKey.put(
-							new DedupeKey(normRepo, normalized.agentId(), normalized.ruleType(), normalized.fingerprint()),
-							normalized.violationId()
-					);
+					openViolationIdByKey.put(key, normalized.violationId());
+				} else if ("DISMISSED".equalsIgnoreCase(normalized.status())) {
+					suppressedDismissedKeys.add(key);
 				}
 			}
 		} finally {
@@ -142,7 +147,7 @@ public class PolicyViolationRegistry implements ApplicationRunner {
 						continue;
 					}
 					DedupeKey key = new DedupeKey(normRepo, agentId, finding.ruleType(), finding.fingerprint());
-					if (openViolationIdByKey.containsKey(key)) {
+					if (openViolationIdByKey.containsKey(key) || suppressedDismissedKeys.contains(key)) {
 						continue;
 					}
 
@@ -315,9 +320,13 @@ public class PolicyViolationRegistry implements ApplicationRunner {
 			));
 
 			violationsById.put(updated.violationId(), updated);
-			openViolationIdByKey.remove(
-					new DedupeKey(existing.repoPath(), existing.agentId(), existing.ruleType(), existing.fingerprint())
+			DedupeKey key = new DedupeKey(
+					existing.repoPath(), existing.agentId(), existing.ruleType(), existing.fingerprint()
 			);
+			openViolationIdByKey.remove(key);
+			if ("DISMISSED".equals(normalizedStatus)) {
+				suppressedDismissedKeys.add(key);
+			}
 			return updated;
 		} finally {
 			lock.writeLock().unlock();
@@ -343,6 +352,7 @@ public class PolicyViolationRegistry implements ApplicationRunner {
 			));
 			violationsById.entrySet().removeIf(entry -> agentId.equals(entry.getValue().agentId()));
 			openViolationIdByKey.keySet().removeIf(key -> agentId.equals(key.agentId()));
+			suppressedDismissedKeys.removeIf(key -> agentId.equals(key.agentId()));
 			return deleted != null ? deleted : 0;
 		} finally {
 			lock.writeLock().unlock();
@@ -362,6 +372,7 @@ public class PolicyViolationRegistry implements ApplicationRunner {
 			));
 			violationsById.entrySet().removeIf(entry -> normRepo.equals(entry.getValue().repoPath()));
 			openViolationIdByKey.keySet().removeIf(key -> normRepo.equals(key.repoKey()));
+			suppressedDismissedKeys.removeIf(key -> normRepo.equals(key.repoKey()));
 			return deleted != null ? deleted : 0;
 		} finally {
 			lock.writeLock().unlock();
@@ -375,6 +386,7 @@ public class PolicyViolationRegistry implements ApplicationRunner {
 					jdbcTemplate.update("DELETE FROM policy_violations"));
 			violationsById.clear();
 			openViolationIdByKey.clear();
+			suppressedDismissedKeys.clear();
 			return deleted != null ? deleted : 0;
 		} finally {
 			lock.writeLock().unlock();
