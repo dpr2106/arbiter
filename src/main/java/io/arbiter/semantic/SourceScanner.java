@@ -79,24 +79,27 @@ public final class SourceScanner {
 	}
 
 	public static ScannedSource scan(String rawContent) {
-		return scan(rawContent, true, true, false, false);
+		return scan(rawContent, true, true, false, false, false);
 	}
 
 	public static ScannedSource scan(String rawContent, Language language) {
 		if (language == Language.PYTHON) {
-			return scan(rawContent, false, true, false, true);
+			return scan(rawContent, false, true, false, true, false);
 		}
 		if (language == Language.TYPESCRIPT || language == Language.JAVASCRIPT) {
-			return scan(rawContent, true, false, true, false);
+			return scan(rawContent, true, false, true, false, false);
+		}
+		if (language == Language.CPP) {
+			return scan(rawContent, true, false, false, false, true);
 		}
 		if (language == null) {
-			return scan(rawContent, true, true, false, false);
+			return scan(rawContent, true, true, false, false, false);
 		}
-		return scan(rawContent, true, false, false, false);
+		return scan(rawContent, true, false, false, false, false);
 	}
 
 	public static ScannedSource scan(String rawContent, boolean slashComments, boolean hashComments) {
-		return scan(rawContent, slashComments, hashComments, false, false);
+		return scan(rawContent, slashComments, hashComments, false, false, false);
 	}
 
 	public static ScannedSource scan(
@@ -105,7 +108,7 @@ public final class SourceScanner {
 			boolean hashComments,
 			boolean regexLiterals
 	) {
-		return scan(rawContent, slashComments, hashComments, regexLiterals, false);
+		return scan(rawContent, slashComments, hashComments, regexLiterals, false, false);
 	}
 
 	private static ScannedSource scan(
@@ -113,7 +116,8 @@ public final class SourceScanner {
 			boolean slashComments,
 			boolean hashComments,
 			boolean regexLiterals,
-			boolean pythonFStrings
+			boolean pythonFStrings,
+			boolean cppRawStrings
 	) {
 		String normalized = normalizeNewlines(rawContent == null ? "" : rawContent);
 		int len = normalized.length();
@@ -152,6 +156,14 @@ public final class SourceScanner {
 			if (regexLiterals && c == '/' && isRegexLiteralStart(out, i)) {
 				i = consumeRegexLiteral(normalized, out, i, lineStartList);
 				continue;
+			}
+
+			if (cppRawStrings && c == '"' && isCppRawStringPrefix(normalized, i)) {
+				int nextIndex = consumeCppRawString(normalized, out, i, lineStartList);
+				if (nextIndex > i) {
+					i = nextIndex;
+					continue;
+				}
 			}
 
 			if ((c == '"' || c == '\'') && i + 2 < len
@@ -630,6 +642,73 @@ public final class SourceScanner {
 					i++;
 				}
 				return i;
+			}
+			out[i] = ' ';
+			i++;
+		}
+		return len;
+	}
+
+	private static boolean isCppRawStringPrefix(String src, int quoteIndex) {
+		if (quoteIndex <= 0 || src.charAt(quoteIndex - 1) != 'R') {
+			return false;
+		}
+		int idx = quoteIndex - 2;
+		if (idx >= 0) {
+			char ch = src.charAt(idx);
+			if (ch == '8' && idx > 0 && src.charAt(idx - 1) == 'u') {
+				idx -= 2;
+			} else if (ch == 'u' || ch == 'U' || ch == 'L') {
+				idx--;
+			}
+		}
+		return idx < 0 || !Character.isJavaIdentifierPart(src.charAt(idx));
+	}
+
+	private static int consumeCppRawString(
+			String src,
+			char[] out,
+			int openQuoteIndex,
+			List<Integer> lineStarts
+	) {
+		int len = src.length();
+		int delimStart = openQuoteIndex + 1;
+		int parenIdx = delimStart;
+		while (parenIdx < len && parenIdx - delimStart <= 16) {
+			char ch = src.charAt(parenIdx);
+			if (ch == '(') {
+				break;
+			}
+			if (Character.isWhitespace(ch) || ch == '\\' || ch == ')') {
+				return -1;
+			}
+			parenIdx++;
+		}
+		if (parenIdx >= len || src.charAt(parenIdx) != '(') {
+			return -1;
+		}
+		String delimiter = src.substring(delimStart, parenIdx);
+		String closing = ")" + delimiter + "\"";
+
+		for (int k = openQuoteIndex; k <= parenIdx; k++) {
+			out[k] = k == openQuoteIndex ? '"' : ' ';
+		}
+
+		int i = parenIdx + 1;
+		while (i < len) {
+			char c = src.charAt(i);
+			if (c == '\n') {
+				out[i] = '\n';
+				lineStarts.add(i + 1);
+				i++;
+				continue;
+			}
+			if (c == ')' && src.startsWith(closing, i)) {
+				int end = i + closing.length();
+				for (int k = i; k < end; k++) {
+					out[k] = k == end - 1 ? '"' : ' ';
+				}
+				return end;
 			}
 			out[i] = ' ';
 			i++;

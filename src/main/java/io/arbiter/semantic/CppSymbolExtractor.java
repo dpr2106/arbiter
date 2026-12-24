@@ -145,6 +145,20 @@ public class CppSymbolExtractor implements LanguageSymbolExtractor {
 				continue;
 			}
 
+			if (c == ':' && !scopeStack.isEmpty() && !scopeStack.peek().isNamespace()
+					&& braceDepth == scopeStack.peek().bodyBraceDepth()) {
+				boolean isScopeOp = (i + 1 < len && s.charAt(i + 1) == ':')
+						|| (i > 0 && s.charAt(i - 1) == ':');
+				if (!isScopeOp) {
+					String label = s.substring(statementStart, i).trim();
+					if ("public".equals(label) || "private".equals(label) || "protected".equals(label)) {
+						i++;
+						statementStart = i;
+						continue;
+					}
+				}
+			}
+
 			if (c == ';') {
 				boolean atClassLevel = !scopeStack.isEmpty()
 						&& !scopeStack.peek().isNamespace()
@@ -313,7 +327,12 @@ public class CppSymbolExtractor implements LanguageSymbolExtractor {
 		}
 		List<String> rawParams = SourceScanner.splitTopLevelParameters(trimmed);
 		List<String> types = new ArrayList<>(rawParams.size());
-		for (String raw : rawParams) {
+		for (int i = 0; i < rawParams.size(); i++) {
+			String raw = rawParams.get(i).trim();
+			// C++23 explicit object parameter ("deducing this"): e.g. `this Self&& self`
+			if (i == 0 && (raw.startsWith("this ") || raw.startsWith("this\t") || raw.startsWith("this\n"))) {
+				continue;
+			}
 			types.add(normalizeCppParamType(raw));
 		}
 		return List.copyOf(types);
@@ -359,7 +378,19 @@ public class CppSymbolExtractor implements LanguageSymbolExtractor {
 		if (afterParen.isEmpty() || afterParen.startsWith(":") || afterParen.startsWith("->")) {
 			return true;
 		}
-		String stripped = afterParen.replaceAll("\\bnoexcept\\s*\\([^)]*\\)", "");
+		String beforeArrow = afterParen;
+		int arrowIdx = afterParen.indexOf("->");
+		if (arrowIdx >= 0) {
+			String returnType = afterParen.substring(arrowIdx + 2).trim();
+			if (returnType.isEmpty()) {
+				return false;
+			}
+			beforeArrow = afterParen.substring(0, arrowIdx).trim();
+			if (beforeArrow.isEmpty()) {
+				return true;
+			}
+		}
+		String stripped = beforeArrow.replaceAll("\\bnoexcept\\s*\\([^)]*\\)", "");
 		for (String token : stripped.trim().split("\\s+")) {
 			if (token.isEmpty()) continue;
 			if (!Set.of("const", "volatile", "override", "final", "noexcept", "&&", "&").contains(token)) {
