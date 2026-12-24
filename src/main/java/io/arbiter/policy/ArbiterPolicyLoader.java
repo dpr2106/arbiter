@@ -40,8 +40,20 @@ public class ArbiterPolicyLoader {
 	}
 
 	public ArbiterPolicyConfig load(Path repoRoot) {
+		return loadWithMetadata(repoRoot).config();
+	}
+
+	public LoadedPolicy loadWithMetadata(String repoPath) {
+		if (repoPath == null || repoPath.isBlank()) {
+			return new LoadedPolicy(ArbiterPolicyConfig.defaults(), "DEFAULTS", null);
+		}
+		Path repoRoot = Path.of(repoPath.trim()).toAbsolutePath().normalize();
+		return loadWithMetadata(repoRoot);
+	}
+
+	public LoadedPolicy loadWithMetadata(Path repoRoot) {
 		if (repoRoot == null) {
-			return ArbiterPolicyConfig.defaults();
+			return new LoadedPolicy(ArbiterPolicyConfig.defaults(), "DEFAULTS", null);
 		}
 		Path normalizedRoot = repoRoot.toAbsolutePath().normalize();
 		String cacheKey = LeaseRegistry.normalizeRepoPath(normalizedRoot.toString());
@@ -49,7 +61,7 @@ public class ArbiterPolicyLoader {
 		Path configFile = resolveConfigFile(normalizedRoot);
 		if (configFile == null) {
 			cache.remove(cacheKey);
-			return ArbiterPolicyConfig.defaults();
+			return new LoadedPolicy(ArbiterPolicyConfig.defaults(), "DEFAULTS", null);
 		}
 
 		long mtimeMillis;
@@ -70,7 +82,7 @@ public class ArbiterPolicyLoader {
 				&& cached.configFile().equals(configFile)
 				&& cached.lastModifiedMillis() == mtimeMillis
 				&& cached.sizeBytes() == sizeBytes) {
-			return cached.config();
+			return new LoadedPolicy(cached.config(), "FILE", configFile.toString().replace('\\', '/'));
 		}
 
 		String rawYaml;
@@ -86,14 +98,14 @@ public class ArbiterPolicyLoader {
 
 		ArbiterPolicyConfig parsed = parseYaml(rawYaml, configFile.toString());
 		cache.put(cacheKey, new CachedPolicy(configFile, mtimeMillis, sizeBytes, parsed));
-		return parsed;
+		return new LoadedPolicy(parsed, "FILE", configFile.toString().replace('\\', '/'));
 	}
 
 	public void clearCache() {
 		cache.clear();
 	}
 
-	ArbiterPolicyConfig parseYaml(String rawYaml, String sourceLabel) {
+	public ArbiterPolicyConfig parseYaml(String rawYaml, String sourceLabel) {
 		if (rawYaml == null || rawYaml.isBlank()) {
 			return ArbiterPolicyConfig.defaults();
 		}
@@ -392,6 +404,9 @@ public class ArbiterPolicyLoader {
 	@FunctionalInterface
 	private interface ValueParser<T> {
 		T parse(Object raw);
+	}
+
+	public record LoadedPolicy(ArbiterPolicyConfig config, String source, String configPath) {
 	}
 
 	private record CachedPolicy(Path configFile, long lastModifiedMillis, long sizeBytes, ArbiterPolicyConfig config) {
