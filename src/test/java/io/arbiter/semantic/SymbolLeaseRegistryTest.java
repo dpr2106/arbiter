@@ -89,7 +89,7 @@ class SymbolLeaseRegistryTest {
 		List<SymbolLeaseRecord> loaded = hydrated.listSymbolLeases("c:/repo");
 		assertThat(loaded).hasSize(1);
 		assertThat(loaded.getFirst().symbolName()).isEqualTo("AuthService.authenticate");
-		assertThat(loaded.getFirst().filePath()).isEqualTo("src/authservice.java");
+		assertThat(loaded.getFirst().filePath()).isEqualTo("src/AuthService.java");
 		assertThat(hydrated.findOtherAgentSymbolLeasesForFile("agent-2", "c:/repo", "src/AuthService.java"))
 				.hasSize(1);
 

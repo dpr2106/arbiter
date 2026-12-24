@@ -112,13 +112,13 @@ public class LeaseRegistry implements ApplicationRunner {
 			);
 			for (LeaseRecord row : rows) {
 				String normRepo = normalizeRepoPath(row.repoPath());
-				String normFile = normalizeFilePath(normRepo, row.filePath());
-				LeaseKey key = new LeaseKey(normRepo, normFile);
+				String displayFile = normalizeFilePath(normRepo, row.filePath());
+				LeaseKey key = new LeaseKey(normRepo, normalizeFileKey(normRepo, displayFile));
 				LeaseRecord normalizedRow = new LeaseRecord(
 						row.leaseId(),
 						row.agentId(),
 						normRepo,
-						normFile,
+						displayFile,
 						row.startLine(),
 						row.endLine(),
 						row.acquiredAt(),
@@ -189,7 +189,7 @@ public class LeaseRegistry implements ApplicationRunner {
 		}
 		String agentId = validateAgentId(request.agentId());
 		String normRepo = normalizeRepoPath(request.repoPath());
-		String normFile = normalizeFilePath(normRepo, request.filePath());
+		String displayFile = normalizeFilePath(normRepo, request.filePath());
 		if (request.startLine() == null || request.endLine() == null) {
 			throw new WorktreeException(HttpStatus.BAD_REQUEST, "startLine and endLine are required");
 		}
@@ -204,7 +204,7 @@ public class LeaseRegistry implements ApplicationRunner {
 
 		requireActiveAgent(agentId);
 
-		LeaseKey key = new LeaseKey(normRepo, normFile);
+		LeaseKey key = new LeaseKey(normRepo, normalizeFileKey(normRepo, displayFile));
 		lock.writeLock().lock();
 		try {
 			List<LeaseRecord> bucket = leasesByFile.getOrDefault(key, List.of());
@@ -216,7 +216,7 @@ public class LeaseRegistry implements ApplicationRunner {
 							agentId,
 							new LineRange(startLine, endLine).format(),
 							normRepo,
-							normFile
+							existing.filePath()
 					);
 				}
 			}
@@ -253,7 +253,7 @@ public class LeaseRegistry implements ApplicationRunner {
 						UUID.randomUUID().toString(),
 						agentId,
 						normRepo,
-						normFile,
+						displayFile,
 						mergedStart,
 						mergedEnd,
 						existingAcquiredAt != null ? existingAcquiredAt : now,
@@ -280,10 +280,11 @@ public class LeaseRegistry implements ApplicationRunner {
 		validateAgentId(agentId);
 		String normRepo = normalizeRepoPath(repoPath);
 
-		Map<LeaseKey, ParsedFileChange> changesByKey = new LinkedHashMap<>();
+		Map<LeaseKey, DisplayFileChange> changesByKey = new LinkedHashMap<>();
 		for (ParsedFileChange change : changes) {
-			String normFile = normalizeFilePath(normRepo, change.filePath());
-			changesByKey.put(new LeaseKey(normRepo, normFile), change);
+			String displayFile = normalizeFilePath(normRepo, change.filePath());
+			LeaseKey key = new LeaseKey(normRepo, normalizeFileKey(normRepo, displayFile));
+			changesByKey.put(key, new DisplayFileChange(displayFile, change));
 		}
 
 		List<LeaseRecord> newlyAcquired = new ArrayList<>();
@@ -306,9 +307,10 @@ public class LeaseRegistry implements ApplicationRunner {
 					}
 				}
 
-				for (Map.Entry<LeaseKey, ParsedFileChange> entry : changesByKey.entrySet()) {
+				for (Map.Entry<LeaseKey, DisplayFileChange> entry : changesByKey.entrySet()) {
 					LeaseKey key = entry.getKey();
-					ParsedFileChange change = entry.getValue();
+					String displayFile = entry.getValue().displayFile();
+					ParsedFileChange change = entry.getValue().change();
 
 					removeAgentLeasesForKey(agentId, key);
 					diffSnippets.put(new AgentFileKey(agentId, key), change.diffSnippet());
@@ -333,7 +335,7 @@ public class LeaseRegistry implements ApplicationRunner {
 								String ownerDiff = diffSnippets.get(new AgentFileKey(owner.agentId(), key));
 								ConflictRecord created = recordConflictIfAbsent(
 										key.repoPath(),
-										key.filePath(),
+										owner.filePath(),
 										null,
 										null,
 										"LINE_HUNK",
@@ -355,7 +357,7 @@ public class LeaseRegistry implements ApplicationRunner {
 									UUID.randomUUID().toString(),
 									agentId,
 									key.repoPath(),
-									key.filePath(),
+									displayFile,
 									range.startLine(),
 									range.endLine(),
 									now,
@@ -390,8 +392,8 @@ public class LeaseRegistry implements ApplicationRunner {
 
 	public boolean hasLeaseForFile(String agentId, String repoPath, String filePath) {
 		String normRepo = normalizeRepoPath(repoPath);
-		String normFile = normalizeFilePath(normRepo, filePath);
-		LeaseKey key = new LeaseKey(normRepo, normFile);
+		String fileKey = normalizeFileKey(normRepo, filePath);
+		LeaseKey key = new LeaseKey(normRepo, fileKey);
 		lock.readLock().lock();
 		try {
 			return leasesByFile.getOrDefault(key, List.of()).stream()
@@ -476,8 +478,8 @@ public class LeaseRegistry implements ApplicationRunner {
 
 	public void releaseAgentFileLeases(String agentId, String repoPath, String filePath) {
 		String normRepo = normalizeRepoPath(repoPath);
-		String normFile = normalizeFilePath(normRepo, filePath);
-		LeaseKey key = new LeaseKey(normRepo, normFile);
+		String fileKey = normalizeFileKey(normRepo, filePath);
+		LeaseKey key = new LeaseKey(normRepo, fileKey);
 		lock.writeLock().lock();
 		try {
 			transactionTemplate.executeWithoutResult(status -> removeAgentLeasesForKey(agentId, key));
@@ -495,8 +497,8 @@ public class LeaseRegistry implements ApplicationRunner {
 			String rangeText
 	) {
 		String normRepo = normalizeRepoPath(repoPath);
-		String normFile = normalizeFilePath(normRepo, filePath);
-		LeaseKey key = new LeaseKey(normRepo, normFile);
+		String displayFile = normalizeFilePath(normRepo, filePath);
+		LeaseKey key = new LeaseKey(normRepo, normalizeFileKey(normRepo, displayFile));
 		LineRange parsedRange = parseRangeText(rangeText);
 
 		lock.writeLock().lock();
@@ -509,7 +511,7 @@ public class LeaseRegistry implements ApplicationRunner {
 						UUID.randomUUID().toString(),
 						toAgentId,
 						normRepo,
-						normFile,
+						displayFile,
 						parsedRange.startLine(),
 						parsedRange.endLine(),
 						now,
@@ -612,14 +614,12 @@ public class LeaseRegistry implements ApplicationRunner {
 				throw new WorktreeException(HttpStatus.BAD_REQUEST, "Invalid filePath: " + rawFilePath, ex);
 			}
 			absNormalized = stripTrailingSlashes(absNormalized);
-			if (shouldLowercasePath(absNormalized)) {
-				absNormalized = absNormalized.toLowerCase(Locale.ROOT);
-			}
-			if (absNormalized.equals(normalizedRepoPath)) {
+			String absKey = shouldLowercasePath(absNormalized) ? absNormalized.toLowerCase(Locale.ROOT) : absNormalized;
+			if (absKey.equals(normalizedRepoPath)) {
 				throw new WorktreeException(HttpStatus.BAD_REQUEST, "filePath must point to a file, not repository root");
 			}
 			String repoPrefix = normalizedRepoPath.endsWith("/") ? normalizedRepoPath : normalizedRepoPath + "/";
-			if (absNormalized.startsWith(repoPrefix)) {
+			if (absKey.startsWith(repoPrefix)) {
 				candidate = absNormalized.substring(repoPrefix.length());
 			} else {
 				candidate = absNormalized;
@@ -640,11 +640,23 @@ public class LeaseRegistry implements ApplicationRunner {
 			throw new WorktreeException(HttpStatus.BAD_REQUEST, "filePath is required");
 		}
 
-		String joined = String.join("/", cleanSegments);
-		if (shouldLowercasePath(normalizedRepoPath) || shouldLowercasePath(joined)) {
-			joined = joined.toLowerCase(Locale.ROOT);
+		return String.join("/", cleanSegments);
+	}
+
+	/**
+	 * Returns a comparison/map key for {@code rawFilePath}, lowercased on Windows while
+	 * {@link #normalizeFilePath(String, String)} preserves the original display casing.
+	 */
+	public static String normalizeFileKey(String normalizedRepoPath, String rawFilePath) {
+		String displayPath = normalizeFilePath(normalizedRepoPath, rawFilePath);
+		if (isCaseInsensitivePath(normalizedRepoPath) || isCaseInsensitivePath(displayPath)) {
+			return displayPath.toLowerCase(Locale.ROOT);
 		}
-		return joined;
+		return displayPath;
+	}
+
+	public static boolean isCaseInsensitivePath(String path) {
+		return path != null && shouldLowercasePath(path);
 	}
 
 	private void removeAgentLeasesForKey(String agentId, LeaseKey key) {
@@ -659,12 +671,21 @@ public class LeaseRegistry implements ApplicationRunner {
 				leasesByFile.put(key, new ArrayList<>(remaining));
 			}
 		}
-		jdbcTemplate.update(
-				"DELETE FROM leases WHERE agent_id = ? AND repo_path = ? AND file_path = ?",
-				agentId,
-				key.repoPath(),
-				key.filePath()
-		);
+		if (isCaseInsensitivePath(key.repoPath())) {
+			jdbcTemplate.update(
+					"DELETE FROM leases WHERE agent_id = ? AND repo_path = ? AND LOWER(file_path) = ?",
+					agentId,
+					key.repoPath(),
+					key.filePath().toLowerCase(Locale.ROOT)
+			);
+		} else {
+			jdbcTemplate.update(
+					"DELETE FROM leases WHERE agent_id = ? AND repo_path = ? AND file_path = ?",
+					agentId,
+					key.repoPath(),
+					key.filePath()
+			);
+		}
 	}
 
 	private void insertLeaseRow(LeaseRecord lease) {
@@ -699,16 +720,16 @@ public class LeaseRegistry implements ApplicationRunner {
 			String collidingDiff,
 			String detectedAt
 	) {
+		String fileCondition = isCaseInsensitivePath(repoPath)
+				? "LOWER(file_path) = LOWER(?) AND COALESCE(LOWER(related_file_path), '') = COALESCE(LOWER(?), '')"
+				: "file_path = ? AND COALESCE(related_file_path, '') = COALESCE(?, '')";
 		Integer existingOpen = jdbcTemplate.queryForObject(
-				"""
-				SELECT COUNT(*) FROM conflicts
-				WHERE repo_path = ? AND file_path = ?
-				  AND COALESCE(related_file_path, '') = COALESCE(?, '')
-				  AND COALESCE(symbol_name, '') = COALESCE(?, '')
-				  AND conflict_type = ?
-				  AND owner_agent_id = ? AND colliding_agent_id = ?
-				  AND owner_range = ? AND colliding_range = ? AND status = 'OPEN'
-				""",
+				"SELECT COUNT(*) FROM conflicts\n"
+						+ "WHERE repo_path = ? AND " + fileCondition + "\n"
+						+ "  AND COALESCE(symbol_name, '') = COALESCE(?, '')\n"
+						+ "  AND conflict_type = ?\n"
+						+ "  AND owner_agent_id = ? AND colliding_agent_id = ?\n"
+						+ "  AND owner_range = ? AND colliding_range = ? AND status = 'OPEN'\n",
 				Integer.class,
 				repoPath,
 				filePath,
@@ -725,17 +746,14 @@ public class LeaseRegistry implements ApplicationRunner {
 		}
 
 		Integer suppressedByResolved = jdbcTemplate.queryForObject(
-				"""
-				SELECT COUNT(*) FROM conflicts
-				WHERE repo_path = ? AND file_path = ?
-				  AND COALESCE(related_file_path, '') = COALESCE(?, '')
-				  AND COALESCE(symbol_name, '') = COALESCE(?, '')
-				  AND conflict_type = ?
-				  AND owner_agent_id = ? AND colliding_agent_id = ?
-				  AND status = 'RESOLVED'
-				  AND COALESCE(owner_diff, '') = COALESCE(?, '')
-				  AND COALESCE(colliding_diff, '') = COALESCE(?, '')
-				""",
+				"SELECT COUNT(*) FROM conflicts\n"
+						+ "WHERE repo_path = ? AND " + fileCondition + "\n"
+						+ "  AND COALESCE(symbol_name, '') = COALESCE(?, '')\n"
+						+ "  AND conflict_type = ?\n"
+						+ "  AND owner_agent_id = ? AND colliding_agent_id = ?\n"
+						+ "  AND status = 'RESOLVED'\n"
+						+ "  AND COALESCE(owner_diff, '') = COALESCE(?, '')\n"
+						+ "  AND COALESCE(colliding_diff, '') = COALESCE(?, '')\n",
 				Integer.class,
 				repoPath,
 				filePath,
@@ -925,6 +943,9 @@ public class LeaseRegistry implements ApplicationRunner {
 	}
 
 	private record AgentFileKey(String agentId, LeaseKey leaseKey) {
+	}
+
+	private record DisplayFileChange(String displayFile, ParsedFileChange change) {
 	}
 
 }

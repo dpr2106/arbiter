@@ -84,7 +84,7 @@ class LeaseRegistryTest {
 		);
 		assertThat(first.decision()).isEqualTo("ALLOWED");
 		assertThat(first.lease().repoPath()).isEqualTo("c:/foo/repo");
-		assertThat(first.lease().filePath()).isEqualTo("bar.java");
+		assertThat(first.lease().filePath()).isEqualTo("Bar.java");
 
 		LeaseCheckResponse second = registry.checkAndAcquireLease(
 				new LeaseCheckRequest("agent-2", "c:/foo/repo/", "c:/foo/repo/bar.java", 3, 4)

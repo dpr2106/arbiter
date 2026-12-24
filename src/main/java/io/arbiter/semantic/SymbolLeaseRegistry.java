@@ -86,13 +86,13 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 			);
 			for (SymbolLeaseRecord row : rows) {
 				String normRepo = LeaseRegistry.normalizeRepoPath(row.repoPath());
-				String normFile = LeaseRegistry.normalizeFilePath(normRepo, row.filePath());
-				FileKey key = new FileKey(normRepo, normFile);
+				String displayFile = LeaseRegistry.normalizeFilePath(normRepo, row.filePath());
+				FileKey key = new FileKey(normRepo, LeaseRegistry.normalizeFileKey(normRepo, displayFile));
 				SymbolLeaseRecord normalized = new SymbolLeaseRecord(
 						row.symbolLeaseId(),
 						row.agentId(),
 						normRepo,
-						normFile,
+						displayFile,
 						row.symbolName(),
 						row.symbolKind(),
 						row.signature(),
@@ -116,8 +116,8 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 			String diffSnippet
 	) {
 		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
-		String normFile = LeaseRegistry.normalizeFilePath(normRepo, filePath);
-		FileKey fileKey = new FileKey(normRepo, normFile);
+		String displayFile = LeaseRegistry.normalizeFilePath(normRepo, filePath);
+		FileKey fileKey = new FileKey(normRepo, LeaseRegistry.normalizeFileKey(normRepo, displayFile));
 
 		lock.writeLock().lock();
 		try {
@@ -137,7 +137,7 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 							UUID.randomUUID().toString(),
 							agentId,
 							normRepo,
-							normFile,
+							displayFile,
 							sym.qualifiedName(),
 							sym.kind().name(),
 							sym.signature(),
@@ -207,8 +207,8 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 
 	public void removeAgentFileState(String agentId, String repoPath, String filePath) {
 		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
-		String normFile = LeaseRegistry.normalizeFilePath(normRepo, filePath);
-		FileKey fileKey = new FileKey(normRepo, normFile);
+		String fileKeyStr = LeaseRegistry.normalizeFileKey(normRepo, filePath);
+		FileKey fileKey = new FileKey(normRepo, fileKeyStr);
 
 		lock.writeLock().lock();
 		try {
@@ -219,7 +219,7 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 			List<SignatureChange> sigs = signatureChangesByAgent.get(raKey);
 			if (sigs != null) {
 				List<SignatureChange> filteredSigs = sigs.stream()
-						.filter(sc -> !LeaseRegistry.normalizeFilePath(normRepo, sc.filePath()).equals(normFile))
+						.filter(sc -> !LeaseRegistry.normalizeFileKey(normRepo, sc.filePath()).equals(fileKeyStr))
 						.toList();
 				if (filteredSigs.isEmpty()) {
 					signatureChangesByAgent.remove(raKey);
@@ -231,7 +231,7 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 			List<DependencyEdge> edges = dependencyEdgesByAgent.get(raKey);
 			if (edges != null) {
 				List<DependencyEdge> filteredEdges = edges.stream()
-						.filter(edge -> !edge.callerFilePath().equals(normFile))
+						.filter(edge -> !LeaseRegistry.normalizeFileKey(normRepo, edge.callerFilePath()).equals(fileKeyStr))
 						.toList();
 				if (filteredEdges.isEmpty()) {
 					dependencyEdgesByAgent.remove(raKey);
@@ -250,8 +250,8 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 			String filePath
 	) {
 		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
-		String normFile = LeaseRegistry.normalizeFilePath(normRepo, filePath);
-		FileKey fileKey = new FileKey(normRepo, normFile);
+		String fileKeyStr = LeaseRegistry.normalizeFileKey(normRepo, filePath);
+		FileKey fileKey = new FileKey(normRepo, fileKeyStr);
 		lock.readLock().lock();
 		try {
 			return leasesByFile.getOrDefault(fileKey, List.of()).stream()
@@ -304,8 +304,8 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 
 	public String getDiffSnippet(String agentId, String repoPath, String filePath) {
 		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
-		String normFile = LeaseRegistry.normalizeFilePath(normRepo, filePath);
-		return diffSnippetsByAgentFile.get(new AgentFileKey(agentId, new FileKey(normRepo, normFile)));
+		String fileKeyStr = LeaseRegistry.normalizeFileKey(normRepo, filePath);
+		return diffSnippetsByAgentFile.get(new AgentFileKey(agentId, new FileKey(normRepo, fileKeyStr)));
 	}
 
 	public boolean hasSignatureChange(String agentId, String repoPath, String symbolName) {
@@ -433,12 +433,21 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 				leasesByFile.put(fileKey, new ArrayList<>(remaining));
 			}
 		}
-		jdbcTemplate.update(
-				"DELETE FROM symbol_leases WHERE agent_id = ? AND repo_path = ? AND file_path = ?",
-				agentId,
-				fileKey.repoPath(),
-				fileKey.filePath()
-		);
+		if (LeaseRegistry.isCaseInsensitivePath(fileKey.repoPath())) {
+			jdbcTemplate.update(
+					"DELETE FROM symbol_leases WHERE agent_id = ? AND repo_path = ? AND LOWER(file_path) = ?",
+					agentId,
+					fileKey.repoPath(),
+					fileKey.filePath().toLowerCase(java.util.Locale.ROOT)
+			);
+		} else {
+			jdbcTemplate.update(
+					"DELETE FROM symbol_leases WHERE agent_id = ? AND repo_path = ? AND file_path = ?",
+					agentId,
+					fileKey.repoPath(),
+					fileKey.filePath()
+			);
+		}
 	}
 
 	private static String normalizeOptionalRepo(String repoPathFilter) {
