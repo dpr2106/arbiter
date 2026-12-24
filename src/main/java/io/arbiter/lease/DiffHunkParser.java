@@ -1,5 +1,7 @@
 package io.arbiter.lease;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -91,16 +93,16 @@ public final class DiffHunkParser {
 
 	private static void flushDiffBlock(List<String> block, Map<String, ParsedFileChange> byPath) {
 		String headerPath = null;
+		String renameToPath = null;
 		String plusPath = null;
 		String minusPath = null;
 		List<LineRange> ranges = new ArrayList<>();
 
 		for (String line : block) {
 			if (line.startsWith("diff --git ")) {
-				Matcher headerMatcher = DIFF_GIT_HEADER_PATTERN.matcher(line);
-				if (headerMatcher.matches()) {
-					headerPath = cleanGitPath(headerMatcher.group(2));
-				}
+				headerPath = parseDiffGitDestination(line);
+			} else if (line.startsWith("rename to ")) {
+				renameToPath = cleanGitPath(line.substring("rename to ".length()));
 			} else if (line.startsWith("+++ ")) {
 				String raw = line.substring(4).trim();
 				if (!"/dev/null".equals(raw)) {
@@ -119,10 +121,12 @@ public final class DiffHunkParser {
 			}
 		}
 
-		String filePath = plusPath != null ? plusPath : (minusPath != null ? minusPath : headerPath);
+		String filePath = plusPath != null ? plusPath
+				: (renameToPath != null ? renameToPath : (minusPath != null ? minusPath : headerPath));
 		if (filePath == null || filePath.isBlank()) {
 			return;
 		}
+		filePath = filePath.replace('\\', '/');
 		if (ranges.isEmpty()) {
 			ranges.add(LineRange.fullFile());
 		}
@@ -184,16 +188,124 @@ public final class DiffHunkParser {
 		return value.startsWith(prefix) ? value.substring(prefix.length()) : value;
 	}
 
-	private static String cleanGitPath(String rawPath) {
+	/**
+	 * Decodes a Git path token from diff or porcelain output, unquoting C-style escapes and
+	 * UTF-8 octal byte sequences (e.g. {@code "src/Caf\303\251Service.java"}).
+	 */
+	public static String cleanGitPath(String rawPath) {
+		if (rawPath == null) {
+			return "";
+		}
 		String trimmed = rawPath.trim();
 		if (trimmed.length() >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
 			String inner = trimmed.substring(1, trimmed.length() - 1);
-			return inner
-					.replace("\\\"", "\"")
-					.replace("\\\\", "\\")
-					.replace("\\t", "\t");
+			return decodeGitEscapes(inner);
 		}
 		return trimmed;
+	}
+
+	private static String parseDiffGitDestination(String diffGitLine) {
+		String rest = diffGitLine.substring("diff --git ".length()).trim();
+		List<String> tokens = splitGitHeaderTokens(rest);
+		if (tokens.size() >= 2) {
+			return stripPrefix(cleanGitPath(tokens.get(1)), "b/");
+		}
+		Matcher headerMatcher = DIFF_GIT_HEADER_PATTERN.matcher(diffGitLine);
+		if (headerMatcher.matches()) {
+			return cleanGitPath(headerMatcher.group(2));
+		}
+		return null;
+	}
+
+	private static List<String> splitGitHeaderTokens(String rest) {
+		List<String> tokens = new ArrayList<>(2);
+		int i = 0;
+		int len = rest.length();
+		while (i < len) {
+			while (i < len && rest.charAt(i) == ' ') {
+				i++;
+			}
+			if (i >= len) {
+				break;
+			}
+			if (rest.charAt(i) == '"') {
+				int start = i;
+				i++;
+				while (i < len) {
+					char c = rest.charAt(i);
+					if (c == '\\' && i + 1 < len) {
+						i += 2;
+						continue;
+					}
+					if (c == '"') {
+						i++;
+						break;
+					}
+					i++;
+				}
+				tokens.add(rest.substring(start, i));
+			} else {
+				// For unquoted paths with spaces, split at the " b/" boundary if present.
+				if (tokens.isEmpty()) {
+					int splitIdx = rest.indexOf(" b/", i);
+					if (splitIdx > i) {
+						tokens.add(rest.substring(i, splitIdx));
+						tokens.add(rest.substring(splitIdx + 1));
+						break;
+					}
+				}
+				int end = rest.indexOf(' ', i);
+				if (end < 0) {
+					tokens.add(rest.substring(i));
+					break;
+				}
+				tokens.add(rest.substring(i, end));
+				i = end + 1;
+			}
+		}
+		return tokens;
+	}
+
+	private static String decodeGitEscapes(String escaped) {
+		ByteArrayOutputStream bytes = new ByteArrayOutputStream(escaped.length());
+		int len = escaped.length();
+		for (int i = 0; i < len; i++) {
+			char c = escaped.charAt(i);
+			if (c == '\\' && i + 1 < len) {
+				char next = escaped.charAt(i + 1);
+				if (isOctalDigit(next) && i + 3 < len
+						&& isOctalDigit(escaped.charAt(i + 2))
+						&& isOctalDigit(escaped.charAt(i + 3))) {
+					int octal = Integer.parseInt(escaped.substring(i + 1, i + 4), 8);
+					bytes.write(octal & 0xFF);
+					i += 3;
+					continue;
+				}
+				switch (next) {
+					case '"' -> { bytes.write('"'); i++; continue; }
+					case '\\' -> { bytes.write('\\'); i++; continue; }
+					case 't' -> { bytes.write('\t'); i++; continue; }
+					case 'n' -> { bytes.write('\n'); i++; continue; }
+					case 'r' -> { bytes.write('\r'); i++; continue; }
+					case 'b' -> { bytes.write('\b'); i++; continue; }
+					case 'f' -> { bytes.write('\f'); i++; continue; }
+					case 'a' -> { bytes.write(0x07); i++; continue; }
+					case 'v' -> { bytes.write(0x0B); i++; continue; }
+					default -> {
+						bytes.write(next);
+						i++;
+						continue;
+					}
+				}
+			}
+			byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+			bytes.writeBytes(utf8);
+		}
+		return bytes.toString(StandardCharsets.UTF_8);
+	}
+
+	private static boolean isOctalDigit(char c) {
+		return c >= '0' && c <= '7';
 	}
 
 }

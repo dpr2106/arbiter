@@ -427,7 +427,7 @@ public class GitWorktreeService {
 		CompletableFuture<String> outputFuture = new CompletableFuture<>();
 		Thread.ofVirtual().start(() -> {
 			try (InputStream is = process.getInputStream()) {
-				outputFuture.complete(new String(is.readAllBytes(), StandardCharsets.UTF_8).trim());
+				outputFuture.complete(new String(is.readAllBytes(), StandardCharsets.UTF_8).stripTrailing());
 			} catch (IOException ex) {
 				outputFuture.complete("");
 			}
