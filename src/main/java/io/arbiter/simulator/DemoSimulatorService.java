@@ -337,6 +337,7 @@ public class DemoSimulatorService {
 				ALPHA_ID, BETA_ID, GAMMA_ID,
 				ALPHA_ID, BETA_ID, GAMMA_ID
 		);
+		leaseRegistry.clearResolvedSuppressions(normSandbox, DEMO_AGENT_IDS);
 
 		deleteDirectoryQuietly(sandboxDir);
 

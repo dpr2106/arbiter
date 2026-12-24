@@ -67,17 +67,18 @@ public class SemanticConflictAnalyzer {
 		List<SemanticCollision> collisions = new ArrayList<>();
 		List<SignatureChange> agentSignatureChanges = new ArrayList<>();
 		List<DependencyEdge> agentDependencyEdges = new ArrayList<>();
-		Map<String, String> currentDiffsByNormFile = new HashMap<>();
-		Set<String> touchedNormFiles = new HashSet<>();
+		Map<String, String> currentDiffsByFileKey = new HashMap<>();
+		Set<String> touchedFileKeys = new HashSet<>();
 
 		for (ParsedFileChange change : changes) {
 			String relForward = change.filePath().replace('\\', '/');
 			if (!extractorRegistry.supports(relForward)) {
 				continue;
 			}
-			String normFile = LeaseRegistry.normalizeFilePath(normRepo, relForward);
-			touchedNormFiles.add(normFile);
-			currentDiffsByNormFile.put(normFile, change.diffSnippet());
+			String displayFile = LeaseRegistry.normalizeFilePath(normRepo, relForward);
+			String fileKey = LeaseRegistry.normalizeFileKey(normRepo, displayFile);
+			touchedFileKeys.add(fileKey);
+			currentDiffsByFileKey.put(fileKey, change.diffSnippet());
 
 			String currentContent = readWorktreeFile(worktreePath, relForward);
 			String headContent = readHeadFile(worktreePath, relForward);
@@ -99,10 +100,10 @@ public class SemanticConflictAnalyzer {
 			);
 
 			List<SymbolLeaseRecord> otherSymbolLeases = symbolLeaseRegistry
-					.findOtherAgentSymbolLeasesForFile(agent.agentId(), normRepo, normFile);
+					.findOtherAgentSymbolLeasesForFile(agent.agentId(), normRepo, fileKey);
 
 			for (SymbolLeaseRecord otherLease : otherSymbolLeases) {
-				if (overlapsLineLease(otherLease.agentId(), normRepo, normFile, change.ranges(), allActiveLineLeases)) {
+				if (overlapsLineLease(otherLease.agentId(), normRepo, fileKey, change.ranges(), allActiveLineLeases)) {
 					// Already covered by Tier-1 LINE_HUNK conflict detection.
 					continue;
 				}
@@ -110,12 +111,12 @@ public class SemanticConflictAnalyzer {
 					if (sameSymbol(otherLease, touched)) {
 						String ownerRange = otherLease.startLine() + "-" + otherLease.endLine();
 						String collidingRange = formatRanges(change.ranges());
-						String ownerDiff = symbolLeaseRegistry.getDiffSnippet(otherLease.agentId(), normRepo, normFile);
+						String ownerDiff = symbolLeaseRegistry.getDiffSnippet(otherLease.agentId(), normRepo, fileKey);
 						collisions.add(new SemanticCollision(
 								ConflictType.SAME_SYMBOL,
 								"HIGH",
 								normRepo,
-								normFile,
+								otherLease.filePath(),
 								null,
 								touched.qualifiedName(),
 								otherLease.agentId(),
@@ -133,7 +134,7 @@ public class SemanticConflictAnalyzer {
 			symbolLeaseRegistry.replaceAgentFileSymbolLeases(
 					agent.agentId(),
 					normRepo,
-					normFile,
+					displayFile,
 					touchedCallables,
 					change.diffSnippet()
 			);
@@ -142,7 +143,7 @@ public class SemanticConflictAnalyzer {
 			List<SignatureChange> sigChanges = signatureDiffDetector.detect(headSnap, currentSnap);
 			for (SignatureChange sc : sigChanges) {
 				agentSignatureChanges.add(new SignatureChange(
-						normFile,
+						displayFile,
 						sc.symbolName(),
 						sc.qualifiedName(),
 						sc.previousSignature(),
@@ -151,7 +152,9 @@ public class SemanticConflictAnalyzer {
 						sc.currentParamCount(),
 						sc.changeKind(),
 						sc.startLine(),
-						sc.endLine()
+						sc.endLine(),
+						sc.previousMinParamCount(),
+						sc.currentMinParamCount()
 				));
 			}
 
@@ -170,7 +173,7 @@ public class SemanticConflictAnalyzer {
 						agentDependencyEdges.add(new DependencyEdge(
 								normRepo,
 								agent.agentId(),
-								normFile,
+								displayFile,
 								calleeFile,
 								callSite.calleeName(),
 								callSite.argCount(),
@@ -183,7 +186,8 @@ public class SemanticConflictAnalyzer {
 
 		// Clear symbol leases for files no longer in this agent's diff.
 		for (SymbolLeaseRecord existing : symbolLeaseRegistry.listSymbolLeases(normRepo)) {
-			if (existing.agentId().equals(agent.agentId()) && !touchedNormFiles.contains(existing.filePath())) {
+			if (existing.agentId().equals(agent.agentId())
+					&& !touchedFileKeys.contains(LeaseRegistry.normalizeFileKey(normRepo, existing.filePath()))) {
 				symbolLeaseRegistry.removeAgentFileState(agent.agentId(), normRepo, existing.filePath());
 			}
 		}
@@ -204,7 +208,8 @@ public class SemanticConflictAnalyzer {
 				for (DependencyEdge edge : agentDependencyEdges) {
 					if (matchesBreakingArity(edge, sigChange)) {
 						String ownerDiff = symbolLeaseRegistry.getDiffSnippet(ownerAgentId, normRepo, sigChange.filePath());
-						String collidingDiff = currentDiffsByNormFile.get(edge.callerFilePath());
+						String collidingDiff = currentDiffsByFileKey.get(
+								LeaseRegistry.normalizeFileKey(normRepo, edge.callerFilePath()));
 						collisions.add(new SemanticCollision(
 								ConflictType.SIGNATURE_DRIFT,
 								"CRITICAL",
@@ -234,7 +239,8 @@ public class SemanticConflictAnalyzer {
 					if (matchesBreakingArity(edge, sigChange)) {
 						String ownerDiff = symbolLeaseRegistry.getDiffSnippet(
 								earlierCallerAgent, normRepo, edge.callerFilePath());
-						String collidingDiff = currentDiffsByNormFile.get(sigChange.filePath());
+						String collidingDiff = currentDiffsByFileKey.get(
+								LeaseRegistry.normalizeFileKey(normRepo, sigChange.filePath()));
 						collisions.add(new SemanticCollision(
 								ConflictType.SIGNATURE_DRIFT,
 								"CRITICAL",
@@ -287,7 +293,7 @@ public class SemanticConflictAnalyzer {
 	private static boolean matchesBreakingArity(DependencyEdge edge, SignatureChange sigChange) {
 		boolean nameMatches = edge.symbolName().equals(sigChange.symbolName())
 				|| edge.symbolName().equals(sigChange.qualifiedName());
-		return nameMatches && edge.argCount() == sigChange.previousParamCount();
+		return nameMatches && sigChange.breaksArity(edge.argCount());
 	}
 
 	private static List<SymbolDefinition> collectTouchedCallables(
@@ -326,7 +332,7 @@ public class SemanticConflictAnalyzer {
 	private static boolean overlapsLineLease(
 			String otherAgentId,
 			String normRepo,
-			String normFile,
+			String targetFileKey,
 			List<LineRange> currentRanges,
 			List<LeaseRecord> allLineLeases
 	) {
@@ -336,7 +342,7 @@ public class SemanticConflictAnalyzer {
 		for (LeaseRecord lease : allLineLeases) {
 			if (!lease.agentId().equals(otherAgentId)
 					|| !lease.repoPath().equals(normRepo)
-					|| !lease.filePath().equals(normFile)) {
+					|| !LeaseRegistry.normalizeFileKey(normRepo, lease.filePath()).equals(targetFileKey)) {
 				continue;
 			}
 			for (LineRange range : currentRanges) {

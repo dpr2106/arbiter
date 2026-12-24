@@ -73,6 +73,10 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 		lock.writeLock().lock();
 		try {
 			leasesByFile.clear();
+			signatureChangesByAgent.clear();
+			dependencyEdgesByAgent.clear();
+			diffSnippetsByAgentFile.clear();
+
 			List<SymbolLeaseRecord> rows = jdbcTemplate.query(
 					"""
 					SELECT s.symbol_lease_id, s.agent_id, s.repo_path, s.file_path, s.symbol_name,
@@ -86,13 +90,13 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 			);
 			for (SymbolLeaseRecord row : rows) {
 				String normRepo = LeaseRegistry.normalizeRepoPath(row.repoPath());
-				String normFile = LeaseRegistry.normalizeFilePath(normRepo, row.filePath());
-				FileKey key = new FileKey(normRepo, normFile);
+				String displayFile = LeaseRegistry.normalizeFilePath(normRepo, row.filePath());
+				FileKey key = new FileKey(normRepo, LeaseRegistry.normalizeFileKey(normRepo, displayFile));
 				SymbolLeaseRecord normalized = new SymbolLeaseRecord(
 						row.symbolLeaseId(),
 						row.agentId(),
 						normRepo,
-						normFile,
+						displayFile,
 						row.symbolName(),
 						row.symbolKind(),
 						row.signature(),
@@ -103,6 +107,85 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 				);
 				leasesByFile.computeIfAbsent(key, ignored -> new ArrayList<>()).add(normalized);
 			}
+
+			jdbcTemplate.query(
+					"""
+					SELECT sc.agent_id, sc.repo_path, sc.file_path, sc.symbol_name, sc.qualified_name,
+					       sc.previous_signature, sc.current_signature, sc.previous_param_count,
+					       sc.current_param_count, sc.change_kind, sc.start_line, sc.end_line, sc.diff_snippet,
+					       sc.previous_min_param_count, sc.current_min_param_count
+					FROM signature_changes sc
+					INNER JOIN agents a ON sc.agent_id = a.agent_id
+					WHERE a.status = 'ACTIVE'
+					""",
+					(rs) -> {
+						String agentId = rs.getString("agent_id");
+						String normRepo = LeaseRegistry.normalizeRepoPath(rs.getString("repo_path"));
+						String displayFile = LeaseRegistry.normalizeFilePath(normRepo, rs.getString("file_path"));
+						int prevMax = rs.getInt("previous_param_count");
+						int curMax = rs.getInt("current_param_count");
+						SignatureChange change = new SignatureChange(
+								displayFile,
+								rs.getString("symbol_name"),
+								rs.getString("qualified_name"),
+								rs.getString("previous_signature"),
+								rs.getString("current_signature"),
+								prevMax,
+								curMax,
+								SignatureChange.ChangeKind.valueOf(rs.getString("change_kind")),
+								rs.getInt("start_line"),
+								rs.getInt("end_line"),
+								rs.getInt("previous_min_param_count"),
+								rs.getInt("current_min_param_count")
+						);
+						RepoAgentKey raKey = new RepoAgentKey(normRepo, agentId);
+						signatureChangesByAgent.computeIfAbsent(raKey, ignored -> new ArrayList<>()).add(change);
+						String diffSnippet = rs.getString("diff_snippet");
+						if (diffSnippet != null && !diffSnippet.isBlank()) {
+							FileKey fileKey = new FileKey(normRepo, LeaseRegistry.normalizeFileKey(normRepo, displayFile));
+							diffSnippetsByAgentFile.putIfAbsent(new AgentFileKey(agentId, fileKey), diffSnippet);
+						}
+					}
+			);
+
+			jdbcTemplate.query(
+					"""
+					SELECT de.repo_path, de.caller_agent_id, de.caller_file_path, de.callee_file_path,
+					       de.symbol_name, de.arg_count, de.line_number, de.diff_snippet
+					FROM dependency_edges de
+					INNER JOIN agents a ON de.caller_agent_id = a.agent_id
+					WHERE a.status = 'ACTIVE'
+					""",
+					(rs) -> {
+						String callerId = rs.getString("caller_agent_id");
+						String normRepo = LeaseRegistry.normalizeRepoPath(rs.getString("repo_path"));
+						String callerFile = LeaseRegistry.normalizeFilePath(normRepo, rs.getString("caller_file_path"));
+						String rawCallee = rs.getString("callee_file_path");
+						String calleeFile = rawCallee != null && !rawCallee.isBlank()
+								? LeaseRegistry.normalizeFilePath(normRepo, rawCallee)
+								: null;
+						DependencyEdge edge = new DependencyEdge(
+								normRepo,
+								callerId,
+								callerFile,
+								calleeFile,
+								rs.getString("symbol_name"),
+								rs.getInt("arg_count"),
+								rs.getInt("line_number")
+						);
+						RepoAgentKey raKey = new RepoAgentKey(normRepo, callerId);
+						dependencyEdgesByAgent.computeIfAbsent(raKey, ignored -> new ArrayList<>()).add(edge);
+						String diffSnippet = rs.getString("diff_snippet");
+						if (diffSnippet != null && !diffSnippet.isBlank()) {
+							FileKey fileKey = new FileKey(normRepo, LeaseRegistry.normalizeFileKey(normRepo, callerFile));
+							diffSnippetsByAgentFile.putIfAbsent(new AgentFileKey(callerId, fileKey), diffSnippet);
+						}
+					}
+			);
+
+			// Freeze lists after hydration so readers see immutable snapshots.
+			signatureChangesByAgent.replaceAll((k, v) -> List.copyOf(v));
+			dependencyEdgesByAgent.replaceAll((k, v) -> List.copyOf(v));
 		} finally {
 			lock.writeLock().unlock();
 		}
@@ -116,8 +199,8 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 			String diffSnippet
 	) {
 		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
-		String normFile = LeaseRegistry.normalizeFilePath(normRepo, filePath);
-		FileKey fileKey = new FileKey(normRepo, normFile);
+		String displayFile = LeaseRegistry.normalizeFilePath(normRepo, filePath);
+		FileKey fileKey = new FileKey(normRepo, LeaseRegistry.normalizeFileKey(normRepo, displayFile));
 
 		lock.writeLock().lock();
 		try {
@@ -137,7 +220,7 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 							UUID.randomUUID().toString(),
 							agentId,
 							normRepo,
-							normFile,
+							displayFile,
 							sym.qualifiedName(),
 							sym.kind().name(),
 							sym.signature(),
@@ -189,6 +272,80 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 
 		lock.writeLock().lock();
 		try {
+			transactionTemplate.executeWithoutResult(status -> {
+				jdbcTemplate.update(
+						"DELETE FROM signature_changes WHERE agent_id = ? AND repo_path = ?",
+						agentId,
+						normRepo
+				);
+				jdbcTemplate.update(
+						"DELETE FROM dependency_edges WHERE caller_agent_id = ? AND repo_path = ?",
+						agentId,
+						normRepo
+				);
+
+				if (signatureChanges != null) {
+					for (SignatureChange sc : signatureChanges) {
+						String diffSnippet = diffSnippetsByAgentFile.get(new AgentFileKey(
+								agentId,
+								new FileKey(normRepo, LeaseRegistry.normalizeFileKey(normRepo, sc.filePath()))
+						));
+						jdbcTemplate.update(
+								"""
+								INSERT INTO signature_changes (
+									signature_change_id, agent_id, repo_path, file_path, symbol_name, qualified_name,
+									previous_signature, current_signature, previous_param_count, current_param_count,
+									change_kind, start_line, end_line, diff_snippet,
+									previous_min_param_count, current_min_param_count
+								) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+								""",
+								UUID.randomUUID().toString(),
+								agentId,
+								normRepo,
+								sc.filePath(),
+								sc.symbolName(),
+								sc.qualifiedName(),
+								sc.previousSignature(),
+								sc.currentSignature(),
+								sc.previousParamCount(),
+								sc.currentParamCount(),
+								sc.changeKind().name(),
+								sc.startLine(),
+								sc.endLine(),
+								diffSnippet,
+								sc.previousMinParamCount(),
+								sc.currentMinParamCount()
+						);
+					}
+				}
+
+				if (dependencyEdges != null) {
+					for (DependencyEdge edge : dependencyEdges) {
+						String diffSnippet = diffSnippetsByAgentFile.get(new AgentFileKey(
+								agentId,
+								new FileKey(normRepo, LeaseRegistry.normalizeFileKey(normRepo, edge.callerFilePath()))
+						));
+						jdbcTemplate.update(
+								"""
+								INSERT INTO dependency_edges (
+									edge_id, repo_path, caller_agent_id, caller_file_path, callee_file_path,
+									symbol_name, arg_count, line_number, diff_snippet
+								) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+								""",
+								UUID.randomUUID().toString(),
+								normRepo,
+								agentId,
+								edge.callerFilePath(),
+								edge.calleeFilePath(),
+								edge.symbolName(),
+								edge.argCount(),
+								edge.lineNumber(),
+								diffSnippet
+						);
+					}
+				}
+			});
+
 			if (signatureChanges == null || signatureChanges.isEmpty()) {
 				signatureChangesByAgent.remove(key);
 			} else {
@@ -207,19 +364,48 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 
 	public void removeAgentFileState(String agentId, String repoPath, String filePath) {
 		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
-		String normFile = LeaseRegistry.normalizeFilePath(normRepo, filePath);
-		FileKey fileKey = new FileKey(normRepo, normFile);
+		String fileKeyStr = LeaseRegistry.normalizeFileKey(normRepo, filePath);
+		FileKey fileKey = new FileKey(normRepo, fileKeyStr);
 
 		lock.writeLock().lock();
 		try {
-			transactionTemplate.executeWithoutResult(status -> removeAgentFileLeasesInternal(agentId, fileKey));
+			transactionTemplate.executeWithoutResult(status -> {
+				removeAgentFileLeasesInternal(agentId, fileKey);
+				if (LeaseRegistry.isCaseInsensitivePath(normRepo)) {
+					jdbcTemplate.update(
+							"DELETE FROM signature_changes WHERE agent_id = ? AND repo_path = ? AND LOWER(file_path) = ?",
+							agentId,
+							normRepo,
+							fileKeyStr.toLowerCase(java.util.Locale.ROOT)
+					);
+					jdbcTemplate.update(
+							"DELETE FROM dependency_edges WHERE caller_agent_id = ? AND repo_path = ? AND LOWER(caller_file_path) = ?",
+							agentId,
+							normRepo,
+							fileKeyStr.toLowerCase(java.util.Locale.ROOT)
+					);
+				} else {
+					jdbcTemplate.update(
+							"DELETE FROM signature_changes WHERE agent_id = ? AND repo_path = ? AND file_path = ?",
+							agentId,
+							normRepo,
+							fileKeyStr
+					);
+					jdbcTemplate.update(
+							"DELETE FROM dependency_edges WHERE caller_agent_id = ? AND repo_path = ? AND caller_file_path = ?",
+							agentId,
+							normRepo,
+							fileKeyStr
+					);
+				}
+			});
 			diffSnippetsByAgentFile.remove(new AgentFileKey(agentId, fileKey));
 
 			RepoAgentKey raKey = new RepoAgentKey(normRepo, agentId);
 			List<SignatureChange> sigs = signatureChangesByAgent.get(raKey);
 			if (sigs != null) {
 				List<SignatureChange> filteredSigs = sigs.stream()
-						.filter(sc -> !LeaseRegistry.normalizeFilePath(normRepo, sc.filePath()).equals(normFile))
+						.filter(sc -> !LeaseRegistry.normalizeFileKey(normRepo, sc.filePath()).equals(fileKeyStr))
 						.toList();
 				if (filteredSigs.isEmpty()) {
 					signatureChangesByAgent.remove(raKey);
@@ -231,7 +417,7 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 			List<DependencyEdge> edges = dependencyEdgesByAgent.get(raKey);
 			if (edges != null) {
 				List<DependencyEdge> filteredEdges = edges.stream()
-						.filter(edge -> !edge.callerFilePath().equals(normFile))
+						.filter(edge -> !LeaseRegistry.normalizeFileKey(normRepo, edge.callerFilePath()).equals(fileKeyStr))
 						.toList();
 				if (filteredEdges.isEmpty()) {
 					dependencyEdgesByAgent.remove(raKey);
@@ -250,12 +436,14 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 			String filePath
 	) {
 		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
-		String normFile = LeaseRegistry.normalizeFilePath(normRepo, filePath);
-		FileKey fileKey = new FileKey(normRepo, normFile);
+		String fileKeyStr = LeaseRegistry.normalizeFileKey(normRepo, filePath);
+		FileKey fileKey = new FileKey(normRepo, fileKeyStr);
+		java.util.Set<String> activeAgents = fetchActiveAgentIds();
 		lock.readLock().lock();
 		try {
 			return leasesByFile.getOrDefault(fileKey, List.of()).stream()
-					.filter(lease -> !lease.agentId().equals(currentAgentId))
+					.filter(lease -> !lease.agentId().equals(currentAgentId)
+							&& activeAgents.contains(lease.agentId()))
 					.toList();
 		} finally {
 			lock.readLock().unlock();
@@ -267,13 +455,16 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 			String repoPath
 	) {
 		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
+		java.util.Set<String> activeAgents = fetchActiveAgentIds();
 		lock.readLock().lock();
 		try {
 			Map<String, List<SignatureChange>> result = new java.util.LinkedHashMap<>();
 			for (Map.Entry<RepoAgentKey, List<SignatureChange>> entry : signatureChangesByAgent.entrySet()) {
+				String otherId = entry.getKey().agentId();
 				if (entry.getKey().repoPath().equals(normRepo)
-						&& !entry.getKey().agentId().equals(currentAgentId)) {
-					result.put(entry.getKey().agentId(), entry.getValue());
+						&& !otherId.equals(currentAgentId)
+						&& activeAgents.contains(otherId)) {
+					result.put(otherId, entry.getValue());
 				}
 			}
 			return Map.copyOf(result);
@@ -287,13 +478,16 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 			String repoPath
 	) {
 		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
+		java.util.Set<String> activeAgents = fetchActiveAgentIds();
 		lock.readLock().lock();
 		try {
 			Map<String, List<DependencyEdge>> result = new java.util.LinkedHashMap<>();
 			for (Map.Entry<RepoAgentKey, List<DependencyEdge>> entry : dependencyEdgesByAgent.entrySet()) {
+				String otherId = entry.getKey().agentId();
 				if (entry.getKey().repoPath().equals(normRepo)
-						&& !entry.getKey().agentId().equals(currentAgentId)) {
-					result.put(entry.getKey().agentId(), entry.getValue());
+						&& !otherId.equals(currentAgentId)
+						&& activeAgents.contains(otherId)) {
+					result.put(otherId, entry.getValue());
 				}
 			}
 			return Map.copyOf(result);
@@ -302,10 +496,17 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 		}
 	}
 
+	private java.util.Set<String> fetchActiveAgentIds() {
+		return new java.util.HashSet<>(jdbcTemplate.query(
+				"SELECT agent_id FROM agents WHERE status = 'ACTIVE'",
+				(rs, rowNum) -> rs.getString("agent_id")
+		));
+	}
+
 	public String getDiffSnippet(String agentId, String repoPath, String filePath) {
 		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
-		String normFile = LeaseRegistry.normalizeFilePath(normRepo, filePath);
-		return diffSnippetsByAgentFile.get(new AgentFileKey(agentId, new FileKey(normRepo, normFile)));
+		String fileKeyStr = LeaseRegistry.normalizeFileKey(normRepo, filePath);
+		return diffSnippetsByAgentFile.get(new AgentFileKey(agentId, new FileKey(normRepo, fileKeyStr)));
 	}
 
 	public boolean hasSignatureChange(String agentId, String repoPath, String symbolName) {
@@ -416,6 +617,8 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 			dependencyEdgesByAgent.keySet().removeIf(k -> k.agentId().equals(agentId));
 			diffSnippetsByAgentFile.keySet().removeIf(k -> k.agentId().equals(agentId));
 			jdbcTemplate.update("DELETE FROM symbol_leases WHERE agent_id = ?", agentId);
+			jdbcTemplate.update("DELETE FROM signature_changes WHERE agent_id = ?", agentId);
+			jdbcTemplate.update("DELETE FROM dependency_edges WHERE caller_agent_id = ?", agentId);
 		} finally {
 			lock.writeLock().unlock();
 		}
@@ -433,12 +636,21 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 				leasesByFile.put(fileKey, new ArrayList<>(remaining));
 			}
 		}
-		jdbcTemplate.update(
-				"DELETE FROM symbol_leases WHERE agent_id = ? AND repo_path = ? AND file_path = ?",
-				agentId,
-				fileKey.repoPath(),
-				fileKey.filePath()
-		);
+		if (LeaseRegistry.isCaseInsensitivePath(fileKey.repoPath())) {
+			jdbcTemplate.update(
+					"DELETE FROM symbol_leases WHERE agent_id = ? AND repo_path = ? AND LOWER(file_path) = ?",
+					agentId,
+					fileKey.repoPath(),
+					fileKey.filePath().toLowerCase(java.util.Locale.ROOT)
+			);
+		} else {
+			jdbcTemplate.update(
+					"DELETE FROM symbol_leases WHERE agent_id = ? AND repo_path = ? AND file_path = ?",
+					agentId,
+					fileKey.repoPath(),
+					fileKey.filePath()
+			);
+		}
 	}
 
 	private static String normalizeOptionalRepo(String repoPathFilter) {

@@ -3,6 +3,7 @@ package io.arbiter.runner;
 import io.arbiter.events.ArbiterEventType;
 import io.arbiter.events.EventBus;
 import io.arbiter.lease.ConflictRecord;
+import io.arbiter.lease.DiffHunkParser;
 import io.arbiter.lease.LeaseRegistry;
 import io.arbiter.lease.WorktreeWatcherService;
 import io.arbiter.semantic.SymbolLeaseRegistry;
@@ -193,14 +194,10 @@ public class ConflictResolutionService {
 			boolean primaryChanged = false;
 			boolean relatedChanged = false;
 			for (String line : status.output().split("\\r?\\n")) {
-				if (line.length() < 4) {
+				String candidate = extractPorcelainPath(line);
+				if (candidate == null) {
 					continue;
 				}
-				String raw = line.substring(3).trim();
-				if (raw.startsWith("\"") && raw.endsWith("\"") && raw.length() >= 2) {
-					raw = raw.substring(1, raw.length() - 1);
-				}
-				String candidate = raw.replace('\\', '/');
 				if (candidate.equalsIgnoreCase(related)) {
 					relatedChanged = true;
 				} else if (candidate.equalsIgnoreCase(primary)) {
@@ -219,6 +216,7 @@ public class ConflictResolutionService {
 
 	private SnapshotRecord resolveMarkResolved(ConflictRecord conflict) {
 		leaseRegistry.markConflictResolved(conflict.conflictId());
+		leaseRegistry.suppressResolvedConflict(conflict);
 		return null;
 	}
 
@@ -263,15 +261,8 @@ public class ConflictResolutionService {
 		GitResult status = gitWorktreeService.runGitCommand(worktreePath, List.of("status", "--porcelain", "-uall"));
 		if (status.exitCode() == 0 && !status.output().isBlank()) {
 			for (String line : status.output().split("\\r?\\n")) {
-				if (line.length() < 4) {
-					continue;
-				}
-				String raw = line.substring(3).trim();
-				if (raw.startsWith("\"") && raw.endsWith("\"") && raw.length() >= 2) {
-					raw = raw.substring(1, raw.length() - 1);
-				}
-				String candidate = raw.replace('\\', '/');
-				if (candidate.equalsIgnoreCase(normalizedFilePath)) {
+				String candidate = extractPorcelainPath(line);
+				if (candidate != null && candidate.equalsIgnoreCase(normalizedFilePath)) {
 					return candidate;
 				}
 			}
@@ -280,7 +271,7 @@ public class ConflictResolutionService {
 		GitResult lsFiles = gitWorktreeService.runGitCommand(worktreePath, List.of("ls-files"));
 		if (lsFiles.exitCode() == 0 && !lsFiles.output().isBlank()) {
 			for (String line : lsFiles.output().split("\\r?\\n")) {
-				String candidate = line.trim().replace('\\', '/');
+				String candidate = DiffHunkParser.cleanGitPath(line).replace('\\', '/');
 				if (candidate.equalsIgnoreCase(normalizedFilePath)) {
 					return candidate;
 				}
@@ -288,6 +279,18 @@ public class ConflictResolutionService {
 		}
 
 		return normalizedFilePath;
+	}
+
+	private static String extractPorcelainPath(String line) {
+		if (line == null || line.length() < 4) {
+			return null;
+		}
+		String raw = line.substring(3).trim();
+		int renameSep = raw.indexOf(" -> ");
+		if (renameSep >= 0) {
+			raw = raw.substring(renameSep + 4).trim();
+		}
+		return DiffHunkParser.cleanGitPath(raw).replace('\\', '/');
 	}
 
 }

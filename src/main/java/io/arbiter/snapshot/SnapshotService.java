@@ -217,6 +217,9 @@ public class SnapshotService {
 				List.of("diff", "--name-only", "--diff-filter=D", "HEAD", snapshot.gitRef())
 		);
 
+		// Reset index before cleaning so post-snapshot staged untracked files are also removed.
+		gitWorktreeService.runGitCommand(worktreePath, List.of("reset", "--quiet"));
+
 		GitResult cleanRes = gitWorktreeService.runGitCommand(worktreePath, List.of("clean", "-fd"));
 		if (cleanRes.exitCode() != 0) {
 			throw new WorktreeException(HttpStatus.CONFLICT, "Snapshot clean failed: " + cleanRes.output());

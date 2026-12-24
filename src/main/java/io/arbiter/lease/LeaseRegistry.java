@@ -7,9 +7,12 @@ import io.arbiter.lease.DiffHunkParser.ParsedFileChange;
 import io.arbiter.semantic.SemanticCollision;
 import io.arbiter.worktree.WorktreeException;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -17,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -50,6 +54,7 @@ public class LeaseRegistry implements ApplicationRunner {
 	private static final Pattern AGENT_ID_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{1,40}$");
 	private static final Pattern STATUS_PATTERN = Pattern.compile("^[A-Za-z_]{1,20}$");
 	private static final Pattern WINDOWS_DRIVE_PATTERN = Pattern.compile("^[a-zA-Z]:/.*$");
+	private static final Pattern WINDOWS_DRIVE_PREFIX_PATTERN = Pattern.compile("^[a-zA-Z]:.*$");
 	private static final boolean IS_WINDOWS =
 			System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
 
@@ -62,6 +67,7 @@ public class LeaseRegistry implements ApplicationRunner {
 	private final ConcurrentHashMap<LeaseKey, List<LeaseRecord>> leasesByFile = new ConcurrentHashMap<>();
 	private final ConcurrentHashMap<AgentFileKey, String> diffSnippets = new ConcurrentHashMap<>();
 	private final ConcurrentHashMap<String, Set<LeaseKey>> watchedKeysByAgent = new ConcurrentHashMap<>();
+	private final ConcurrentHashMap<String, SuppressionEntry> resolvedSuppressions = new ConcurrentHashMap<>();
 
 	@Autowired
 	public LeaseRegistry(
@@ -100,31 +106,54 @@ public class LeaseRegistry implements ApplicationRunner {
 		lock.writeLock().lock();
 		try {
 			leasesByFile.clear();
-			List<LeaseRecord> rows = jdbcTemplate.query(
+			diffSnippets.clear();
+			resolvedSuppressions.clear();
+			List<HydratedLeaseRow> rows = jdbcTemplate.query(
 					"""
-					SELECT l.lease_id, l.agent_id, l.repo_path, l.file_path, l.start_line, l.end_line, l.acquired_at, l.updated_at
+					SELECT l.lease_id, l.agent_id, l.repo_path, l.file_path, l.start_line, l.end_line, l.acquired_at, l.updated_at, l.diff_snippet
 					FROM leases l
 					INNER JOIN agents a ON l.agent_id = a.agent_id
 					WHERE a.status = 'ACTIVE'
 					ORDER BY l.acquired_at ASC
 					""",
-					LeaseRegistry::mapLeaseRow
+					(rs, rowNum) -> new HydratedLeaseRow(mapLeaseRow(rs, rowNum), rs.getString("diff_snippet"))
 			);
-			for (LeaseRecord row : rows) {
+			for (HydratedLeaseRow hydratedRow : rows) {
+				LeaseRecord row = hydratedRow.lease();
 				String normRepo = normalizeRepoPath(row.repoPath());
-				String normFile = normalizeFilePath(normRepo, row.filePath());
-				LeaseKey key = new LeaseKey(normRepo, normFile);
+				String displayFile = normalizeFilePath(normRepo, row.filePath());
+				LeaseKey key = new LeaseKey(normRepo, normalizeFileKey(normRepo, displayFile));
 				LeaseRecord normalizedRow = new LeaseRecord(
 						row.leaseId(),
 						row.agentId(),
 						normRepo,
-						normFile,
+						displayFile,
 						row.startLine(),
 						row.endLine(),
 						row.acquiredAt(),
 						row.updatedAt()
 				);
 				leasesByFile.computeIfAbsent(key, ignored -> new ArrayList<>()).add(normalizedRow);
+				if (hydratedRow.diffSnippet() != null) {
+					diffSnippets.put(new AgentFileKey(row.agentId(), key), hydratedRow.diffSnippet());
+				}
+			}
+
+			List<SuppressionEntry> suppressions = jdbcTemplate.query(
+					"""
+					SELECT suppression_id, repo_path, owner_agent_id, colliding_agent_id, fingerprint
+					FROM resolved_suppressions
+					""",
+					(rs, rowNum) -> new SuppressionEntry(
+							rs.getString("suppression_id"),
+							normalizeRepoPath(rs.getString("repo_path")),
+							rs.getString("owner_agent_id"),
+							rs.getString("colliding_agent_id"),
+							rs.getString("fingerprint")
+					)
+			);
+			for (SuppressionEntry entry : suppressions) {
+				resolvedSuppressions.put(entry.suppressionId(), entry);
 			}
 		} finally {
 			lock.writeLock().unlock();
@@ -189,7 +218,7 @@ public class LeaseRegistry implements ApplicationRunner {
 		}
 		String agentId = validateAgentId(request.agentId());
 		String normRepo = normalizeRepoPath(request.repoPath());
-		String normFile = normalizeFilePath(normRepo, request.filePath());
+		String displayFile = normalizeFilePath(normRepo, request.filePath());
 		if (request.startLine() == null || request.endLine() == null) {
 			throw new WorktreeException(HttpStatus.BAD_REQUEST, "startLine and endLine are required");
 		}
@@ -204,7 +233,7 @@ public class LeaseRegistry implements ApplicationRunner {
 
 		requireActiveAgent(agentId);
 
-		LeaseKey key = new LeaseKey(normRepo, normFile);
+		LeaseKey key = new LeaseKey(normRepo, normalizeFileKey(normRepo, displayFile));
 		lock.writeLock().lock();
 		try {
 			List<LeaseRecord> bucket = leasesByFile.getOrDefault(key, List.of());
@@ -216,7 +245,7 @@ public class LeaseRegistry implements ApplicationRunner {
 							agentId,
 							new LineRange(startLine, endLine).format(),
 							normRepo,
-							normFile
+							existing.filePath()
 					);
 				}
 			}
@@ -253,13 +282,13 @@ public class LeaseRegistry implements ApplicationRunner {
 						UUID.randomUUID().toString(),
 						agentId,
 						normRepo,
-						normFile,
+						displayFile,
 						mergedStart,
 						mergedEnd,
 						existingAcquiredAt != null ? existingAcquiredAt : now,
 						now
 				);
-				insertLeaseRow(newLease);
+				insertLeaseRow(newLease, null);
 				remaining.add(newLease);
 				leasesByFile.put(key, remaining);
 				return newLease;
@@ -280,10 +309,11 @@ public class LeaseRegistry implements ApplicationRunner {
 		validateAgentId(agentId);
 		String normRepo = normalizeRepoPath(repoPath);
 
-		Map<LeaseKey, ParsedFileChange> changesByKey = new LinkedHashMap<>();
+		Map<LeaseKey, DisplayFileChange> changesByKey = new LinkedHashMap<>();
 		for (ParsedFileChange change : changes) {
-			String normFile = normalizeFilePath(normRepo, change.filePath());
-			changesByKey.put(new LeaseKey(normRepo, normFile), change);
+			String displayFile = normalizeFilePath(normRepo, change.filePath());
+			LeaseKey key = new LeaseKey(normRepo, normalizeFileKey(normRepo, displayFile));
+			changesByKey.put(key, new DisplayFileChange(displayFile, change));
 		}
 
 		List<LeaseRecord> newlyAcquired = new ArrayList<>();
@@ -306,9 +336,10 @@ public class LeaseRegistry implements ApplicationRunner {
 					}
 				}
 
-				for (Map.Entry<LeaseKey, ParsedFileChange> entry : changesByKey.entrySet()) {
+				for (Map.Entry<LeaseKey, DisplayFileChange> entry : changesByKey.entrySet()) {
 					LeaseKey key = entry.getKey();
-					ParsedFileChange change = entry.getValue();
+					String displayFile = entry.getValue().displayFile();
+					ParsedFileChange change = entry.getValue().change();
 
 					removeAgentLeasesForKey(agentId, key);
 					diffSnippets.put(new AgentFileKey(agentId, key), change.diffSnippet());
@@ -333,7 +364,7 @@ public class LeaseRegistry implements ApplicationRunner {
 								String ownerDiff = diffSnippets.get(new AgentFileKey(owner.agentId(), key));
 								ConflictRecord created = recordConflictIfAbsent(
 										key.repoPath(),
-										key.filePath(),
+										owner.filePath(),
 										null,
 										null,
 										"LINE_HUNK",
@@ -355,13 +386,13 @@ public class LeaseRegistry implements ApplicationRunner {
 									UUID.randomUUID().toString(),
 									agentId,
 									key.repoPath(),
-									key.filePath(),
+									displayFile,
 									range.startLine(),
 									range.endLine(),
 									now,
 									now
 							);
-							insertLeaseRow(lease);
+							insertLeaseRow(lease, change.diffSnippet());
 							granted.add(lease);
 							newlyAcquired.add(lease);
 						}
@@ -390,8 +421,8 @@ public class LeaseRegistry implements ApplicationRunner {
 
 	public boolean hasLeaseForFile(String agentId, String repoPath, String filePath) {
 		String normRepo = normalizeRepoPath(repoPath);
-		String normFile = normalizeFilePath(normRepo, filePath);
-		LeaseKey key = new LeaseKey(normRepo, normFile);
+		String fileKey = normalizeFileKey(normRepo, filePath);
+		LeaseKey key = new LeaseKey(normRepo, fileKey);
 		lock.readLock().lock();
 		try {
 			return leasesByFile.getOrDefault(key, List.of()).stream()
@@ -474,10 +505,105 @@ public class LeaseRegistry implements ApplicationRunner {
 		return getConflict(conflictId);
 	}
 
+	/**
+	 * Persists a suppression fingerprint for a {@code MARK_RESOLVED} resolution so unchanged
+	 * edits remain suppressed across server restarts and poll order permutations.
+	 */
+	public void suppressResolvedConflict(ConflictRecord conflict) {
+		if (conflict == null) {
+			return;
+		}
+		String normRepo = normalizeRepoPath(conflict.repoPath());
+		String displayFile = normalizeFilePath(normRepo, conflict.filePath());
+		String displayRelated = conflict.relatedFilePath() != null && !conflict.relatedFilePath().isBlank()
+				? normalizeFilePath(normRepo, conflict.relatedFilePath())
+				: null;
+		String fingerprint = computeSuppressionFingerprint(
+				normRepo,
+				displayFile,
+				displayRelated,
+				conflict.symbolName(),
+				conflict.conflictType(),
+				conflict.ownerAgentId(),
+				conflict.collidingAgentId(),
+				conflict.ownerDiff(),
+				conflict.collidingDiff()
+		);
+		String suppressionId = UUID.randomUUID().toString();
+		String createdAt = Instant.now().toString();
+
+		lock.writeLock().lock();
+		try {
+			boolean alreadyPresent = resolvedSuppressions.values().stream()
+					.anyMatch(e -> e.fingerprint().equals(fingerprint));
+			if (alreadyPresent) {
+				return;
+			}
+			jdbcTemplate.update(
+					"""
+					INSERT INTO resolved_suppressions (
+						suppression_id, repo_path, file_path, related_file_path, symbol_name,
+						conflict_type, owner_agent_id, colliding_agent_id, fingerprint, created_at
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					""",
+					suppressionId,
+					normRepo,
+					displayFile,
+					displayRelated,
+					conflict.symbolName(),
+					conflict.conflictType(),
+					conflict.ownerAgentId(),
+					conflict.collidingAgentId(),
+					fingerprint,
+					createdAt
+			);
+			resolvedSuppressions.put(
+					suppressionId,
+					new SuppressionEntry(
+							suppressionId,
+							normRepo,
+							conflict.ownerAgentId(),
+							conflict.collidingAgentId(),
+							fingerprint
+					)
+			);
+		} finally {
+			lock.writeLock().unlock();
+		}
+	}
+
+	public void clearResolvedSuppressions(String repoPath, List<String> agentIds) {
+		String normRepo = repoPath != null && !repoPath.isBlank() ? normalizeRepoPath(repoPath) : null;
+		Set<String> targetAgents = agentIds != null ? new HashSet<>(agentIds) : Set.of();
+
+		lock.writeLock().lock();
+		try {
+			resolvedSuppressions.entrySet().removeIf(entry -> {
+				SuppressionEntry value = entry.getValue();
+				boolean matchesRepo = normRepo != null && value.repoPath().equals(normRepo);
+				boolean matchesAgent = targetAgents.contains(value.ownerAgentId())
+						|| targetAgents.contains(value.collidingAgentId());
+				return matchesRepo || matchesAgent;
+			});
+			if (normRepo != null) {
+				jdbcTemplate.update("DELETE FROM resolved_suppressions WHERE repo_path = ?", normRepo);
+			}
+			for (String agentId : targetAgents) {
+				jdbcTemplate.update(
+						"DELETE FROM resolved_suppressions WHERE owner_agent_id = ? OR colliding_agent_id = ?",
+						agentId,
+						agentId
+				);
+			}
+		} finally {
+			lock.writeLock().unlock();
+		}
+	}
+
 	public void releaseAgentFileLeases(String agentId, String repoPath, String filePath) {
 		String normRepo = normalizeRepoPath(repoPath);
-		String normFile = normalizeFilePath(normRepo, filePath);
-		LeaseKey key = new LeaseKey(normRepo, normFile);
+		String fileKey = normalizeFileKey(normRepo, filePath);
+		LeaseKey key = new LeaseKey(normRepo, fileKey);
 		lock.writeLock().lock();
 		try {
 			transactionTemplate.executeWithoutResult(status -> removeAgentLeasesForKey(agentId, key));
@@ -495,8 +621,8 @@ public class LeaseRegistry implements ApplicationRunner {
 			String rangeText
 	) {
 		String normRepo = normalizeRepoPath(repoPath);
-		String normFile = normalizeFilePath(normRepo, filePath);
-		LeaseKey key = new LeaseKey(normRepo, normFile);
+		String displayFile = normalizeFilePath(normRepo, filePath);
+		LeaseKey key = new LeaseKey(normRepo, normalizeFileKey(normRepo, displayFile));
 		LineRange parsedRange = parseRangeText(rangeText);
 
 		lock.writeLock().lock();
@@ -509,13 +635,13 @@ public class LeaseRegistry implements ApplicationRunner {
 						UUID.randomUUID().toString(),
 						toAgentId,
 						normRepo,
-						normFile,
+						displayFile,
 						parsedRange.startLine(),
 						parsedRange.endLine(),
 						now,
 						now
 				);
-				insertLeaseRow(lease);
+				insertLeaseRow(lease, null);
 				leasesByFile.compute(key, (ignored, existing) -> {
 					List<LeaseRecord> list = existing != null ? new ArrayList<>(existing) : new ArrayList<>();
 					list.add(lease);
@@ -551,7 +677,15 @@ public class LeaseRegistry implements ApplicationRunner {
 			}
 			diffSnippets.keySet().removeIf(k -> k.agentId().equals(agentId));
 			watchedKeysByAgent.remove(agentId);
+			resolvedSuppressions.entrySet().removeIf(e ->
+					e.getValue().ownerAgentId().equals(agentId)
+							|| e.getValue().collidingAgentId().equals(agentId));
 			jdbcTemplate.update("DELETE FROM leases WHERE agent_id = ?", agentId);
+			jdbcTemplate.update(
+					"DELETE FROM resolved_suppressions WHERE owner_agent_id = ? OR colliding_agent_id = ?",
+					agentId,
+					agentId
+			);
 		} finally {
 			lock.writeLock().unlock();
 		}
@@ -603,6 +737,11 @@ public class LeaseRegistry implements ApplicationRunner {
 			candidate = candidate.substring(2);
 		}
 
+		if (WINDOWS_DRIVE_PREFIX_PATTERN.matcher(candidate).matches()
+				&& !WINDOWS_DRIVE_PATTERN.matcher(candidate).matches()) {
+			throw new WorktreeException(HttpStatus.BAD_REQUEST, "Drive-relative filePath is not allowed: " + rawFilePath);
+		}
+
 		boolean looksAbsolute = candidate.startsWith("/") || WINDOWS_DRIVE_PATTERN.matcher(candidate).matches();
 		if (looksAbsolute) {
 			String absNormalized;
@@ -612,17 +751,18 @@ public class LeaseRegistry implements ApplicationRunner {
 				throw new WorktreeException(HttpStatus.BAD_REQUEST, "Invalid filePath: " + rawFilePath, ex);
 			}
 			absNormalized = stripTrailingSlashes(absNormalized);
-			if (shouldLowercasePath(absNormalized)) {
-				absNormalized = absNormalized.toLowerCase(Locale.ROOT);
-			}
-			if (absNormalized.equals(normalizedRepoPath)) {
+			String absKey = shouldLowercasePath(absNormalized) ? absNormalized.toLowerCase(Locale.ROOT) : absNormalized;
+			if (absKey.equals(normalizedRepoPath)) {
 				throw new WorktreeException(HttpStatus.BAD_REQUEST, "filePath must point to a file, not repository root");
 			}
 			String repoPrefix = normalizedRepoPath.endsWith("/") ? normalizedRepoPath : normalizedRepoPath + "/";
-			if (absNormalized.startsWith(repoPrefix)) {
+			if (absKey.startsWith(repoPrefix)) {
 				candidate = absNormalized.substring(repoPrefix.length());
 			} else {
-				candidate = absNormalized;
+				throw new WorktreeException(
+						HttpStatus.BAD_REQUEST,
+						"filePath must reside within repository root: " + rawFilePath
+				);
 			}
 		}
 
@@ -640,11 +780,23 @@ public class LeaseRegistry implements ApplicationRunner {
 			throw new WorktreeException(HttpStatus.BAD_REQUEST, "filePath is required");
 		}
 
-		String joined = String.join("/", cleanSegments);
-		if (shouldLowercasePath(normalizedRepoPath) || shouldLowercasePath(joined)) {
-			joined = joined.toLowerCase(Locale.ROOT);
+		return String.join("/", cleanSegments);
+	}
+
+	/**
+	 * Returns a comparison/map key for {@code rawFilePath}, lowercased on Windows while
+	 * {@link #normalizeFilePath(String, String)} preserves the original display casing.
+	 */
+	public static String normalizeFileKey(String normalizedRepoPath, String rawFilePath) {
+		String displayPath = normalizeFilePath(normalizedRepoPath, rawFilePath);
+		if (isCaseInsensitivePath(normalizedRepoPath) || isCaseInsensitivePath(displayPath)) {
+			return displayPath.toLowerCase(Locale.ROOT);
 		}
-		return joined;
+		return displayPath;
+	}
+
+	public static boolean isCaseInsensitivePath(String path) {
+		return path != null && shouldLowercasePath(path);
 	}
 
 	private void removeAgentLeasesForKey(String agentId, LeaseKey key) {
@@ -659,19 +811,28 @@ public class LeaseRegistry implements ApplicationRunner {
 				leasesByFile.put(key, new ArrayList<>(remaining));
 			}
 		}
-		jdbcTemplate.update(
-				"DELETE FROM leases WHERE agent_id = ? AND repo_path = ? AND file_path = ?",
-				agentId,
-				key.repoPath(),
-				key.filePath()
-		);
+		if (isCaseInsensitivePath(key.repoPath())) {
+			jdbcTemplate.update(
+					"DELETE FROM leases WHERE agent_id = ? AND repo_path = ? AND LOWER(file_path) = ?",
+					agentId,
+					key.repoPath(),
+					key.filePath().toLowerCase(Locale.ROOT)
+			);
+		} else {
+			jdbcTemplate.update(
+					"DELETE FROM leases WHERE agent_id = ? AND repo_path = ? AND file_path = ?",
+					agentId,
+					key.repoPath(),
+					key.filePath()
+			);
+		}
 	}
 
-	private void insertLeaseRow(LeaseRecord lease) {
+	private void insertLeaseRow(LeaseRecord lease, String diffSnippet) {
 		jdbcTemplate.update(
 				"""
-				INSERT INTO leases (lease_id, agent_id, repo_path, file_path, start_line, end_line, acquired_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				INSERT INTO leases (lease_id, agent_id, repo_path, file_path, start_line, end_line, acquired_at, updated_at, diff_snippet)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 				""",
 				lease.leaseId(),
 				lease.agentId(),
@@ -680,7 +841,8 @@ public class LeaseRegistry implements ApplicationRunner {
 				lease.startLine(),
 				lease.endLine(),
 				lease.acquiredAt(),
-				lease.updatedAt()
+				lease.updatedAt(),
+				diffSnippet
 		);
 	}
 
@@ -699,16 +861,17 @@ public class LeaseRegistry implements ApplicationRunner {
 			String collidingDiff,
 			String detectedAt
 	) {
+		String fileCondition = isCaseInsensitivePath(repoPath)
+				? "LOWER(file_path) = LOWER(?) AND COALESCE(LOWER(related_file_path), '') = COALESCE(LOWER(?), '')"
+				: "file_path = ? AND COALESCE(related_file_path, '') = COALESCE(?, '')";
 		Integer existingOpen = jdbcTemplate.queryForObject(
-				"""
-				SELECT COUNT(*) FROM conflicts
-				WHERE repo_path = ? AND file_path = ?
-				  AND COALESCE(related_file_path, '') = COALESCE(?, '')
-				  AND COALESCE(symbol_name, '') = COALESCE(?, '')
-				  AND conflict_type = ?
-				  AND owner_agent_id = ? AND colliding_agent_id = ?
-				  AND owner_range = ? AND colliding_range = ? AND status = 'OPEN'
-				""",
+				"SELECT COUNT(*) FROM conflicts\n"
+						+ "WHERE repo_path = ? AND " + fileCondition + "\n"
+						+ "  AND COALESCE(symbol_name, '') = COALESCE(?, '')\n"
+						+ "  AND conflict_type = ?\n"
+						+ "  AND status = 'OPEN'\n"
+						+ "  AND ((owner_agent_id = ? AND colliding_agent_id = ? AND owner_range = ? AND colliding_range = ?)\n"
+						+ "       OR (owner_agent_id = ? AND colliding_agent_id = ?))\n",
 				Integer.class,
 				repoPath,
 				filePath,
@@ -718,24 +881,54 @@ public class LeaseRegistry implements ApplicationRunner {
 				ownerAgentId,
 				collidingAgentId,
 				ownerRange,
-				collidingRange
+				collidingRange,
+				collidingAgentId,
+				ownerAgentId
 		);
 		if (existingOpen != null && existingOpen > 0) {
 			return null;
 		}
 
+		String candidateFingerprint = computeSuppressionFingerprint(
+				repoPath,
+				filePath,
+				relatedFilePath,
+				symbolName,
+				conflictType,
+				ownerAgentId,
+				collidingAgentId,
+				ownerDiff,
+				collidingDiff
+		);
+		if (hasSuppression(repoPath, conflictType, candidateFingerprint)) {
+			return null;
+		}
+		if ("SAME_SYMBOL".equals(conflictType) && (relatedFilePath == null || relatedFilePath.isBlank())) {
+			String subsumedLineHunkFingerprint = computeSuppressionFingerprint(
+					repoPath,
+					filePath,
+					null,
+					null,
+					"LINE_HUNK",
+					ownerAgentId,
+					collidingAgentId,
+					ownerDiff,
+					collidingDiff
+			);
+			if (hasSuppression(repoPath, "LINE_HUNK", subsumedLineHunkFingerprint)) {
+				return null;
+			}
+		}
+
 		Integer suppressedByResolved = jdbcTemplate.queryForObject(
-				"""
-				SELECT COUNT(*) FROM conflicts
-				WHERE repo_path = ? AND file_path = ?
-				  AND COALESCE(related_file_path, '') = COALESCE(?, '')
-				  AND COALESCE(symbol_name, '') = COALESCE(?, '')
-				  AND conflict_type = ?
-				  AND owner_agent_id = ? AND colliding_agent_id = ?
-				  AND status = 'RESOLVED'
-				  AND COALESCE(owner_diff, '') = COALESCE(?, '')
-				  AND COALESCE(colliding_diff, '') = COALESCE(?, '')
-				""",
+				"SELECT COUNT(*) FROM conflicts\n"
+						+ "WHERE repo_path = ? AND " + fileCondition + "\n"
+						+ "  AND COALESCE(symbol_name, '') = COALESCE(?, '')\n"
+						+ "  AND conflict_type = ?\n"
+						+ "  AND owner_agent_id = ? AND colliding_agent_id = ?\n"
+						+ "  AND status = 'RESOLVED'\n"
+						+ "  AND COALESCE(owner_diff, '') = COALESCE(?, '')\n"
+						+ "  AND COALESCE(colliding_diff, '') = COALESCE(?, '')\n",
 				Integer.class,
 				repoPath,
 				filePath,
@@ -924,7 +1117,73 @@ public class LeaseRegistry implements ApplicationRunner {
 	public record SyncResult(List<LeaseRecord> newlyAcquired, List<ConflictRecord> newlyDetectedConflicts) {
 	}
 
+	private boolean hasSuppression(String repoPath, String conflictType, String candidateFingerprint) {
+		boolean suppressedInMemory = resolvedSuppressions.values().stream()
+				.anyMatch(e -> e.fingerprint().equals(candidateFingerprint));
+		if (suppressedInMemory) {
+			return true;
+		}
+		Integer persistedSuppression = jdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM resolved_suppressions WHERE repo_path = ? AND conflict_type = ? AND fingerprint = ?",
+				Integer.class,
+				repoPath,
+				conflictType,
+				candidateFingerprint
+		);
+		return persistedSuppression != null && persistedSuppression > 0;
+	}
+
+	private static String computeSuppressionFingerprint(
+			String repoPath,
+			String filePath,
+			String relatedFilePath,
+			String symbolName,
+			String conflictType,
+			String ownerAgentId,
+			String collidingAgentId,
+			String ownerDiff,
+			String collidingDiff
+	) {
+		String normRepo = normalizeRepoPath(repoPath);
+		String fileKey = filePath != null && !filePath.isBlank() ? normalizeFileKey(normRepo, filePath) : "";
+		String relatedKey = relatedFilePath != null && !relatedFilePath.isBlank()
+				? normalizeFileKey(normRepo, relatedFilePath)
+				: "";
+		String sym = symbolName == null ? "" : symbolName;
+		String type = conflictType == null ? "LINE_HUNK" : conflictType;
+
+		String partyA = (ownerAgentId == null ? "" : ownerAgentId) + ":" + sha256Hex(ownerDiff == null ? "" : ownerDiff);
+		String partyB = (collidingAgentId == null ? "" : collidingAgentId) + ":" + sha256Hex(collidingDiff == null ? "" : collidingDiff);
+		String pair = partyA.compareTo(partyB) <= 0 ? partyA + "|" + partyB : partyB + "|" + partyA;
+
+		return sha256Hex(normRepo + "\n" + type + "\n" + fileKey + "\n" + relatedKey + "\n" + sym + "\n" + pair);
+	}
+
+	private static String sha256Hex(String input) {
+		try {
+			byte[] digest = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+			return HexFormat.of().formatHex(digest);
+		} catch (NoSuchAlgorithmException ex) {
+			throw new IllegalStateException("SHA-256 unavailable", ex);
+		}
+	}
+
 	private record AgentFileKey(String agentId, LeaseKey leaseKey) {
+	}
+
+	private record DisplayFileChange(String displayFile, ParsedFileChange change) {
+	}
+
+	private record HydratedLeaseRow(LeaseRecord lease, String diffSnippet) {
+	}
+
+	private record SuppressionEntry(
+			String suppressionId,
+			String repoPath,
+			String ownerAgentId,
+			String collidingAgentId,
+			String fingerprint
+	) {
 	}
 
 }

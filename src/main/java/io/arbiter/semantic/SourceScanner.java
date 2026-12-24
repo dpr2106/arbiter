@@ -79,20 +79,46 @@ public final class SourceScanner {
 	}
 
 	public static ScannedSource scan(String rawContent) {
-		return scan(rawContent, true, true);
+		return scan(rawContent, true, true, false, false, false);
 	}
 
 	public static ScannedSource scan(String rawContent, Language language) {
 		if (language == Language.PYTHON) {
-			return scan(rawContent, false, true);
+			return scan(rawContent, false, true, false, true, false);
+		}
+		if (language == Language.TYPESCRIPT || language == Language.JAVASCRIPT) {
+			return scan(rawContent, true, false, true, false, false);
+		}
+		if (language == Language.CPP) {
+			return scan(rawContent, true, false, false, false, true);
 		}
 		if (language == null) {
-			return scan(rawContent, true, true);
+			return scan(rawContent, true, true, false, false, false);
 		}
-		return scan(rawContent, true, false);
+		return scan(rawContent, true, false, false, false, false);
 	}
 
 	public static ScannedSource scan(String rawContent, boolean slashComments, boolean hashComments) {
+		return scan(rawContent, slashComments, hashComments, false, false, false);
+	}
+
+	public static ScannedSource scan(
+			String rawContent,
+			boolean slashComments,
+			boolean hashComments,
+			boolean regexLiterals
+	) {
+		return scan(rawContent, slashComments, hashComments, regexLiterals, false, false);
+	}
+
+	private static ScannedSource scan(
+			String rawContent,
+			boolean slashComments,
+			boolean hashComments,
+			boolean regexLiterals,
+			boolean pythonFStrings,
+			boolean cppRawStrings
+	) {
 		String normalized = normalizeNewlines(rawContent == null ? "" : rawContent);
 		int len = normalized.length();
 		char[] out = new char[len];
@@ -127,14 +153,29 @@ public final class SourceScanner {
 				continue;
 			}
 
+			if (regexLiterals && c == '/' && isRegexLiteralStart(out, i)) {
+				i = consumeRegexLiteral(normalized, out, i, lineStartList);
+				continue;
+			}
+
+			if (cppRawStrings && c == '"' && isCppRawStringPrefix(normalized, i)) {
+				int nextIndex = consumeCppRawString(normalized, out, i, lineStartList);
+				if (nextIndex > i) {
+					i = nextIndex;
+					continue;
+				}
+			}
+
 			if ((c == '"' || c == '\'') && i + 2 < len
 					&& normalized.charAt(i + 1) == c && normalized.charAt(i + 2) == c) {
-				i = consumeTripleQuoted(normalized, out, i, c, lineStartList);
+				boolean fString = pythonFStrings && isPythonFStringPrefix(normalized, i);
+				i = consumeTripleQuoted(normalized, out, i, c, lineStartList, fString);
 				continue;
 			}
 
 			if (c == '"' || c == '\'' || c == '`') {
-				i = consumeQuotedLiteral(normalized, out, i, c, lineStartList);
+				boolean fString = pythonFStrings && (c == '"' || c == '\'') && isPythonFStringPrefix(normalized, i);
+				i = consumeQuotedLiteral(normalized, out, i, c, lineStartList, fString);
 				continue;
 			}
 
@@ -324,7 +365,8 @@ public final class SourceScanner {
 			char[] out,
 			int start,
 			char quote,
-			List<Integer> lineStarts
+			List<Integer> lineStarts,
+			boolean fString
 	) {
 		out[start] = quote;
 		out[start + 1] = ' ';
@@ -351,6 +393,22 @@ public final class SourceScanner {
 				i++;
 				continue;
 			}
+			if (fString && c == '{') {
+				if (i + 1 < len && src.charAt(i + 1) == '{') {
+					out[i] = ' ';
+					out[i + 1] = ' ';
+					i += 2;
+					continue;
+				}
+				i = consumeFStringInterpolation(src, out, i, lineStarts);
+				continue;
+			}
+			if (fString && c == '}' && i + 1 < len && src.charAt(i + 1) == '}') {
+				out[i] = ' ';
+				out[i + 1] = ' ';
+				i += 2;
+				continue;
+			}
 			if (c == quote && i + 2 < len && src.charAt(i + 1) == quote && src.charAt(i + 2) == quote) {
 				out[i] = ' ';
 				out[i + 1] = ' ';
@@ -368,7 +426,8 @@ public final class SourceScanner {
 			char[] out,
 			int start,
 			char quote,
-			List<Integer> lineStarts
+			List<Integer> lineStarts,
+			boolean fString
 	) {
 		out[start] = quote;
 		int i = start + 1;
@@ -397,9 +456,259 @@ public final class SourceScanner {
 				i++;
 				continue;
 			}
+			if (fString && c == '{') {
+				if (i + 1 < len && src.charAt(i + 1) == '{') {
+					out[i] = ' ';
+					out[i + 1] = ' ';
+					i += 2;
+					continue;
+				}
+				i = consumeFStringInterpolation(src, out, i, lineStarts);
+				continue;
+			}
+			if (fString && c == '}' && i + 1 < len && src.charAt(i + 1) == '}') {
+				out[i] = ' ';
+				out[i + 1] = ' ';
+				i += 2;
+				continue;
+			}
 			if (c == quote) {
 				out[i] = quote;
 				return i + 1;
+			}
+			out[i] = ' ';
+			i++;
+		}
+		return len;
+	}
+
+	private static boolean isPythonFStringPrefix(String src, int quoteIndex) {
+		if (quoteIndex <= 0) {
+			return false;
+		}
+		boolean hasF = false;
+		int idx = quoteIndex - 1;
+		int count = 0;
+		while (idx >= 0 && count < 2) {
+			char ch = Character.toLowerCase(src.charAt(idx));
+			if (ch == 'f') {
+				hasF = true;
+				idx--;
+				count++;
+			} else if (ch == 'r' || ch == 'u' || ch == 'b') {
+				idx--;
+				count++;
+			} else {
+				break;
+			}
+		}
+		if (!hasF) {
+			return false;
+		}
+		return idx < 0 || !Character.isJavaIdentifierPart(src.charAt(idx));
+	}
+
+	private static int consumeFStringInterpolation(
+			String src,
+			char[] out,
+			int openBraceIndex,
+			List<Integer> lineStarts
+	) {
+		out[openBraceIndex] = ' ';
+		int i = openBraceIndex + 1;
+		int len = src.length();
+		int braceDepth = 1;
+		while (i < len) {
+			char c = src.charAt(i);
+			if (c == '\n') {
+				out[i] = '\n';
+				lineStarts.add(i + 1);
+				i++;
+				continue;
+			}
+			if ((c == '"' || c == '\'') && i + 2 < len
+					&& src.charAt(i + 1) == c && src.charAt(i + 2) == c) {
+				boolean nestedF = isPythonFStringPrefix(src, i);
+				i = consumeTripleQuoted(src, out, i, c, lineStarts, nestedF);
+				continue;
+			}
+			if (c == '"' || c == '\'') {
+				boolean nestedF = isPythonFStringPrefix(src, i);
+				i = consumeQuotedLiteral(src, out, i, c, lineStarts, nestedF);
+				continue;
+			}
+			if (c == '#') {
+				i = consumeLineComment(src, out, i);
+				continue;
+			}
+			if (c == '{') {
+				braceDepth++;
+				out[i] = '{';
+				i++;
+				continue;
+			}
+			if (c == '}') {
+				braceDepth--;
+				if (braceDepth == 0) {
+					out[i] = ' ';
+					return i + 1;
+				}
+				out[i] = '}';
+				i++;
+				continue;
+			}
+			out[i] = c;
+			i++;
+		}
+		return len;
+	}
+
+	private static boolean isRegexLiteralStart(char[] out, int slashIndex) {
+		int j = slashIndex - 1;
+		while (j >= 0 && Character.isWhitespace(out[j])) {
+			j--;
+		}
+		if (j < 0) {
+			return true;
+		}
+		char prev = out[j];
+		if ((prev == '+' || prev == '-') && j > 0 && out[j - 1] == prev) {
+			return false;
+		}
+		if ("=([{:;,!&|?+-*%^~<>".indexOf(prev) >= 0) {
+			return true;
+		}
+		if (Character.isJavaIdentifierPart(prev)) {
+			int end = j + 1;
+			while (j >= 0 && Character.isJavaIdentifierPart(out[j])) {
+				j--;
+			}
+			String word = new String(out, j + 1, end - (j + 1));
+			return "return".equals(word) || "throw".equals(word) || "case".equals(word)
+					|| "default".equals(word) || "yield".equals(word) || "await".equals(word)
+					|| "typeof".equals(word) || "void".equals(word) || "delete".equals(word)
+					|| "in".equals(word) || "instanceof".equals(word) || "of".equals(word)
+					|| "new".equals(word) || "else".equals(word) || "do".equals(word);
+		}
+		return false;
+	}
+
+	private static int consumeRegexLiteral(
+			String src,
+			char[] out,
+			int start,
+			List<Integer> lineStarts
+	) {
+		out[start] = '/';
+		int i = start + 1;
+		int len = src.length();
+		boolean inCharClass = false;
+		while (i < len) {
+			char c = src.charAt(i);
+			if (c == '\n') {
+				out[i] = '\n';
+				lineStarts.add(i + 1);
+				return i + 1;
+			}
+			if (c == '\\' && i + 1 < len) {
+				out[i] = ' ';
+				i++;
+				if (src.charAt(i) == '\n') {
+					out[i] = '\n';
+					lineStarts.add(i + 1);
+					return i + 1;
+				}
+				out[i] = ' ';
+				i++;
+				continue;
+			}
+			if (c == '[') {
+				inCharClass = true;
+				out[i] = ' ';
+				i++;
+				continue;
+			}
+			if (c == ']' && inCharClass) {
+				inCharClass = false;
+				out[i] = ' ';
+				i++;
+				continue;
+			}
+			if (c == '/' && !inCharClass) {
+				out[i] = '/';
+				i++;
+				while (i < len && Character.isLetter(src.charAt(i))) {
+					out[i] = src.charAt(i);
+					i++;
+				}
+				return i;
+			}
+			out[i] = ' ';
+			i++;
+		}
+		return len;
+	}
+
+	private static boolean isCppRawStringPrefix(String src, int quoteIndex) {
+		if (quoteIndex <= 0 || src.charAt(quoteIndex - 1) != 'R') {
+			return false;
+		}
+		int idx = quoteIndex - 2;
+		if (idx >= 0) {
+			char ch = src.charAt(idx);
+			if (ch == '8' && idx > 0 && src.charAt(idx - 1) == 'u') {
+				idx -= 2;
+			} else if (ch == 'u' || ch == 'U' || ch == 'L') {
+				idx--;
+			}
+		}
+		return idx < 0 || !Character.isJavaIdentifierPart(src.charAt(idx));
+	}
+
+	private static int consumeCppRawString(
+			String src,
+			char[] out,
+			int openQuoteIndex,
+			List<Integer> lineStarts
+	) {
+		int len = src.length();
+		int delimStart = openQuoteIndex + 1;
+		int parenIdx = delimStart;
+		while (parenIdx < len && parenIdx - delimStart <= 16) {
+			char ch = src.charAt(parenIdx);
+			if (ch == '(') {
+				break;
+			}
+			if (Character.isWhitespace(ch) || ch == '\\' || ch == ')') {
+				return -1;
+			}
+			parenIdx++;
+		}
+		if (parenIdx >= len || src.charAt(parenIdx) != '(') {
+			return -1;
+		}
+		String delimiter = src.substring(delimStart, parenIdx);
+		String closing = ")" + delimiter + "\"";
+
+		for (int k = openQuoteIndex; k <= parenIdx; k++) {
+			out[k] = k == openQuoteIndex ? '"' : ' ';
+		}
+
+		int i = parenIdx + 1;
+		while (i < len) {
+			char c = src.charAt(i);
+			if (c == '\n') {
+				out[i] = '\n';
+				lineStarts.add(i + 1);
+				i++;
+				continue;
+			}
+			if (c == ')' && src.startsWith(closing, i)) {
+				int end = i + closing.length();
+				for (int k = i; k < end; k++) {
+					out[k] = k == end - 1 ? '"' : ' ';
+				}
+				return end;
 			}
 			out[i] = ' ';
 			i++;

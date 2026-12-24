@@ -17,9 +17,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -44,6 +46,7 @@ public class GitWorktreeService {
 	private final LeaseRegistry leaseRegistry;
 	private final EventBus eventBus;
 	private final ApplicationEventPublisher eventPublisher;
+	private final ConcurrentHashMap<String, ReentrantLock> agentLocks = new ConcurrentHashMap<>();
 
 	@Autowired
 	public GitWorktreeService(
@@ -102,135 +105,151 @@ public class GitWorktreeService {
 		String branchName = "arbiter/" + agentId;
 		validateRefSafety(branchName);
 
-		ensureWorktreesRootExists();
-		Path worktreePath = worktreesRoot.resolve(agentId).normalize();
-		if (!worktreePath.startsWith(worktreesRoot)) {
-			throw new WorktreeException(HttpStatus.BAD_REQUEST, "Invalid worktree path for agentId: " + agentId);
-		}
-
-		if (agentExists(agentId)) {
-			throw new WorktreeException(HttpStatus.CONFLICT, "Agent already exists: " + agentId);
-		}
-		if (Files.exists(worktreePath)) {
-			throw new WorktreeException(HttpStatus.CONFLICT, "Worktree path already exists: " + worktreePath);
-		}
-		if (branchExists(canonicalRepoRoot, branchName)) {
-			throw new WorktreeException(HttpStatus.CONFLICT, "Branch already exists: " + branchName);
-		}
-
-		List<String> addArgs = new ArrayList<>();
-		addArgs.add("worktree");
-		addArgs.add("add");
-		addArgs.add("-b");
-		addArgs.add(branchName);
-		addArgs.add(worktreePath.toString());
-		if (baseRef != null) {
-			addArgs.add(baseRef);
-		}
-
-		GitResult addResult = runGit(canonicalRepoRoot, addArgs);
-		if (addResult.exitCode() != 0) {
-			throw mapWorktreeAddFailure(addResult.output());
-		}
-
-		AgentRecord record = new AgentRecord(
-				agentId,
-				canonicalRepoRoot.toString(),
-				branchName,
-				worktreePath.toString(),
-				STATUS_ACTIVE,
-				Instant.now().toString()
-		);
-
+		ReentrantLock agentLock = agentLocks.computeIfAbsent(agentId, ignored -> new ReentrantLock());
+		agentLock.lock();
 		try {
-			jdbcTemplate.update(
-					"INSERT INTO agents (agent_id, repo_path, branch_name, worktree_path, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-					record.agentId(),
-					record.repoPath(),
-					record.branchName(),
-					record.worktreePath(),
-					record.status(),
-					record.createdAt()
-			);
-		} catch (DataIntegrityViolationException ex) {
-			cleanupGitWorktreeAndBranch(canonicalRepoRoot, worktreePath, branchName);
-			throw new WorktreeException(HttpStatus.CONFLICT, "Agent already exists: " + agentId, ex);
-		}
-
-		if (eventBus != null) {
-			eventBus.emit(
-					ArbiterEventType.AGENT_CREATED,
-					record.agentId(),
-					null,
-					record.repoPath(),
-					null,
-					"Created worktree for agent " + record.agentId() + " on branch " + record.branchName(),
-					null,
-					Map.of("branchName", record.branchName(), "worktreePath", record.worktreePath())
-			);
-		}
-
-		return record;
-	}
-
-	public void deleteAgent(String rawAgentId) {
-		AgentRecord agent = getAgent(rawAgentId);
-		String agentId = agent.agentId();
-		Path repoRoot = Path.of(agent.repoPath());
-		Path worktreePath = Path.of(agent.worktreePath());
-
-		if (eventPublisher != null) {
-			eventPublisher.publishEvent(new AgentDeletingEvent(agentId, agent.repoPath(), agent.worktreePath()));
-		}
-
-		try {
-			if (Files.isDirectory(repoRoot)) {
-				GitResult removeResult = removeWorktreeWithRetry(repoRoot, worktreePath);
-				if (removeResult.exitCode() != 0 && !isMissingWorktreeMessage(removeResult.output())) {
-					throw new WorktreeException(
-							HttpStatus.CONFLICT,
-							"Failed to remove git worktree: " + removeResult.output()
-					);
-				}
-
-				GitResult pruneResult = runGit(repoRoot, List.of("worktree", "prune"));
-				if (pruneResult.exitCode() != 0) {
-					throw new WorktreeException(
-							HttpStatus.CONFLICT,
-							"Failed to prune git worktrees: " + pruneResult.output()
-					);
-				}
-
-				GitResult branchResult = runGit(repoRoot, List.of("branch", "-D", agent.branchName()));
-				if (branchResult.exitCode() != 0 && !isMissingBranchMessage(branchResult.output())) {
-					throw new WorktreeException(
-							HttpStatus.CONFLICT,
-							"Failed to delete branch " + agent.branchName() + ": " + branchResult.output()
-					);
-				}
+			ensureWorktreesRootExists();
+			Path worktreePath = worktreesRoot.resolve(agentId).normalize();
+			if (!worktreePath.startsWith(worktreesRoot)) {
+				throw new WorktreeException(HttpStatus.BAD_REQUEST, "Invalid worktree path for agentId: " + agentId);
 			}
 
-			if (leaseRegistry != null) {
-				leaseRegistry.releaseAgentLeases(agentId);
+			if (agentExists(agentId)) {
+				throw new WorktreeException(HttpStatus.CONFLICT, "Agent already exists: " + agentId);
 			}
-			jdbcTemplate.update("DELETE FROM agents WHERE agent_id = ?", agentId);
+			if (Files.exists(worktreePath)) {
+				throw new WorktreeException(HttpStatus.CONFLICT, "Worktree path already exists: " + worktreePath);
+			}
+			if (branchExists(canonicalRepoRoot, branchName)) {
+				throw new WorktreeException(HttpStatus.CONFLICT, "Branch already exists: " + branchName);
+			}
+
+			List<String> addArgs = new ArrayList<>();
+			addArgs.add("worktree");
+			addArgs.add("add");
+			addArgs.add("-b");
+			addArgs.add(branchName);
+			addArgs.add(worktreePath.toString());
+			if (baseRef != null) {
+				addArgs.add(baseRef);
+			}
+
+			GitResult addResult = runGit(canonicalRepoRoot, addArgs);
+			if (addResult.exitCode() != 0) {
+				throw mapWorktreeAddFailure(addResult.output());
+			}
+
+			AgentRecord record = new AgentRecord(
+					agentId,
+					canonicalRepoRoot.toString(),
+					branchName,
+					worktreePath.toString(),
+					STATUS_ACTIVE,
+					Instant.now().toString()
+			);
+
+			try {
+				jdbcTemplate.update(
+						"INSERT INTO agents (agent_id, repo_path, branch_name, worktree_path, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+						record.agentId(),
+						record.repoPath(),
+						record.branchName(),
+						record.worktreePath(),
+						record.status(),
+						record.createdAt()
+				);
+			} catch (DataIntegrityViolationException ex) {
+				cleanupGitWorktreeAndBranch(canonicalRepoRoot, worktreePath, branchName);
+				throw new WorktreeException(HttpStatus.CONFLICT, "Agent already exists: " + agentId, ex);
+			} catch (RuntimeException ex) {
+				cleanupGitWorktreeAndBranch(canonicalRepoRoot, worktreePath, branchName);
+				throw ex;
+			}
 
 			if (eventBus != null) {
 				eventBus.emit(
-						ArbiterEventType.AGENT_KILLED,
-						agentId,
+						ArbiterEventType.AGENT_CREATED,
+						record.agentId(),
 						null,
-						agent.repoPath(),
+						record.repoPath(),
 						null,
-						"Killed and cleaned up agent " + agentId,
+						"Created worktree for agent " + record.agentId() + " on branch " + record.branchName(),
 						null,
-						Map.of("branchName", agent.branchName())
+						Map.of("branchName", record.branchName(), "worktreePath", record.worktreePath())
 				);
 			}
+
+			return record;
 		} finally {
+			agentLock.unlock();
+		}
+	}
+
+	public void deleteAgent(String rawAgentId) {
+		String validatedId = validateAgentId(rawAgentId);
+		ReentrantLock agentLock = agentLocks.computeIfAbsent(validatedId, ignored -> new ReentrantLock());
+		agentLock.lock();
+		try {
+			AgentRecord agent = getAgent(validatedId);
+			String agentId = agent.agentId();
+			Path repoRoot = Path.of(agent.repoPath());
+			Path worktreePath = Path.of(agent.worktreePath());
+
 			if (eventPublisher != null) {
-				eventPublisher.publishEvent(new AgentDeletedEvent(agentId));
+				eventPublisher.publishEvent(new AgentDeletingEvent(agentId, agent.repoPath(), agent.worktreePath()));
 			}
+
+			try {
+				if (Files.isDirectory(repoRoot)) {
+					GitResult removeResult = removeWorktreeWithRetry(repoRoot, worktreePath);
+					if (removeResult.exitCode() != 0 && !isMissingWorktreeMessage(removeResult.output())) {
+						throw new WorktreeException(
+								HttpStatus.CONFLICT,
+								"Failed to remove git worktree: " + removeResult.output()
+						);
+					}
+
+					GitResult pruneResult = runGit(repoRoot, List.of("worktree", "prune"));
+					if (pruneResult.exitCode() != 0) {
+						throw new WorktreeException(
+								HttpStatus.CONFLICT,
+								"Failed to prune git worktrees: " + pruneResult.output()
+						);
+					}
+
+					GitResult branchResult = runGit(repoRoot, List.of("branch", "-D", agent.branchName()));
+					if (branchResult.exitCode() != 0 && !isMissingBranchMessage(branchResult.output())) {
+						throw new WorktreeException(
+								HttpStatus.CONFLICT,
+								"Failed to delete branch " + agent.branchName() + ": " + branchResult.output()
+						);
+					}
+				}
+
+				if (leaseRegistry != null) {
+					leaseRegistry.releaseAgentLeases(agentId);
+				}
+				jdbcTemplate.update("DELETE FROM agents WHERE agent_id = ?", agentId);
+
+				if (eventBus != null) {
+					eventBus.emit(
+							ArbiterEventType.AGENT_KILLED,
+							agentId,
+							null,
+							agent.repoPath(),
+							null,
+							"Killed and cleaned up agent " + agentId,
+							null,
+							Map.of("branchName", agent.branchName())
+					);
+				}
+			} finally {
+				if (eventPublisher != null) {
+					eventPublisher.publishEvent(new AgentDeletedEvent(agentId));
+				}
+			}
+		} finally {
+			agentLock.unlock();
 		}
 	}
 
@@ -427,7 +446,7 @@ public class GitWorktreeService {
 		CompletableFuture<String> outputFuture = new CompletableFuture<>();
 		Thread.ofVirtual().start(() -> {
 			try (InputStream is = process.getInputStream()) {
-				outputFuture.complete(new String(is.readAllBytes(), StandardCharsets.UTF_8).trim());
+				outputFuture.complete(new String(is.readAllBytes(), StandardCharsets.UTF_8).stripTrailing());
 			} catch (IOException ex) {
 				outputFuture.complete("");
 			}

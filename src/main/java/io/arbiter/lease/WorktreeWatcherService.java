@@ -140,7 +140,29 @@ public class WorktreeWatcherService implements ApplicationRunner {
 
 	@EventListener
 	public void onWorktreeStateChanged(WorktreeStateChangedEvent event) {
-		refreshAgentHash(event.agentId());
+		resyncAgent(event.agentId());
+	}
+
+	/**
+	 * Invalidates any cached worktree hash for {@code agentId} and immediately resynchronizes
+	 * leases and semantic symbols if the agent is {@code ACTIVE}.
+	 */
+	public void resyncAgent(String agentId) {
+		activePollLock.lock();
+		try {
+			lastHashByAgent.remove(agentId);
+			AgentRecord agent;
+			try {
+				agent = gitWorktreeService.getAgent(agentId);
+			} catch (RuntimeException ex) {
+				return;
+			}
+			if ("ACTIVE".equals(agent.status()) && !agentsBeingDeleted.contains(agentId)) {
+				pollAgent(agent);
+			}
+		} finally {
+			activePollLock.unlock();
+		}
 	}
 
 	@EventListener

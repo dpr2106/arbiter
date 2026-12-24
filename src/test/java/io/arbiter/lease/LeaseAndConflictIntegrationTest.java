@@ -117,7 +117,7 @@ class LeaseAndConflictIntegrationTest {
 		assertThat(conflicts).hasSize(1);
 		assertThat(conflicts.getFirst().ownerAgentId()).isEqualTo("agent-1");
 		assertThat(conflicts.getFirst().collidingAgentId()).isEqualTo("agent-2");
-		assertThat(conflicts.getFirst().filePath()).isEqualTo("readme.md");
+		assertThat(conflicts.getFirst().filePath()).isEqualTo("README.md");
 		assertThat(conflicts.getFirst().status()).isEqualTo("OPEN");
 
 		// Deleting both agents purges both SQLite and in-memory leases.

@@ -57,14 +57,19 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 
 		int braceDepth = 0;
 		int statementStart = 0;
+		int memberStartOffset = -1;
 		int i = 0;
 
 		while (i < len) {
 			char c = s.charAt(i);
 
 			if (c == '@') {
+				boolean leadingAnnotation = statementStart <= i && s.substring(statementStart, i).isBlank();
+				if (leadingAnnotation && memberStartOffset < 0) {
+					memberStartOffset = firstNonWhitespaceOffset(s, statementStart, i + 1);
+				}
 				i = skipAnnotation(s, i);
-				if (statementStart < i && s.substring(statementStart, i).isBlank()) {
+				if (leadingAnnotation || (statementStart < i && s.substring(statementStart, i).isBlank())) {
 					statementStart = i;
 				}
 				continue;
@@ -72,7 +77,8 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 
 			if (c == '{') {
 				String header = s.substring(statementStart, i);
-				TypeFrame matchedType = tryParseTypeDeclaration(header, scanned, statementStart, braceDepth + 1);
+				int effectiveHeaderStart = memberStartOffset >= 0 ? memberStartOffset : statementStart;
+				TypeFrame matchedType = tryParseTypeDeclaration(header, scanned, statementStart, effectiveHeaderStart, braceDepth + 1);
 				if (matchedType != null) {
 					int closeBrace = scanned.findMatchingBrace(i);
 					int endLine = closeBrace >= 0 ? scanned.lineAt(closeBrace) : scanned.lineCount();
@@ -101,12 +107,13 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 					braceDepth++;
 					i++;
 					statementStart = i;
+					memberStartOffset = -1;
 					continue;
 				}
 
 				if (!typeStack.isEmpty() && braceDepth == typeStack.peek().bodyBraceDepth()) {
 					SymbolDefinition method = tryParseMethodDeclaration(
-							s, scanned, statementStart, i, typeStack.peek(), true
+							s, scanned, statementStart, effectiveHeaderStart, i, typeStack.peek(), true
 					);
 					if (method != null) {
 						symbols.add(method);
@@ -116,6 +123,7 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 						if (closeBrace >= 0) {
 							i = closeBrace + 1;
 							statementStart = i;
+							memberStartOffset = -1;
 							continue;
 						}
 					}
@@ -124,6 +132,7 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 				braceDepth++;
 				i++;
 				statementStart = i;
+				memberStartOffset = -1;
 				continue;
 			}
 
@@ -136,13 +145,15 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 				}
 				i++;
 				statementStart = i;
+				memberStartOffset = -1;
 				continue;
 			}
 
 			if (c == ';') {
 				if (!typeStack.isEmpty() && braceDepth == typeStack.peek().bodyBraceDepth()) {
+					int effectiveHeaderStart = memberStartOffset >= 0 ? memberStartOffset : statementStart;
 					SymbolDefinition abstractMethod = tryParseMethodDeclaration(
-							s, scanned, statementStart, i, typeStack.peek(), false
+							s, scanned, statementStart, effectiveHeaderStart, i, typeStack.peek(), false
 					);
 					if (abstractMethod != null) {
 						symbols.add(abstractMethod);
@@ -153,6 +164,7 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 				}
 				i++;
 				statementStart = i;
+				memberStartOffset = -1;
 				continue;
 			}
 
@@ -171,6 +183,7 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 			String header,
 			ScannedSource scanned,
 			int statementStart,
+			int effectiveHeaderStart,
 			int nextBraceDepth
 	) {
 		if (header.contains("=") || header.contains(";")) {
@@ -187,7 +200,7 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 			case "record" -> SymbolKind.RECORD;
 			default -> SymbolKind.CLASS;
 		};
-		int startOffset = firstNonWhitespaceOffset(scanned.sanitized(), statementStart, statementStart + header.length());
+		int startOffset = firstNonWhitespaceOffset(scanned.sanitized(), effectiveHeaderStart, statementStart + header.length());
 		int startLine = scanned.lineAt(startOffset);
 		return new TypeFrame(name, name, kind, startLine, nextBraceDepth, List.of());
 	}
@@ -196,6 +209,7 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 			String s,
 			ScannedSource scanned,
 			int statementStart,
+			int effectiveHeaderStart,
 			int terminatorIndex,
 			TypeFrame enclosingType,
 			boolean hasBody
@@ -244,7 +258,7 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 		List<String> paramTypes = parseNormalizedParamTypes(insideParens);
 		String signature = methodName + "(" + String.join(", ", paramTypes) + ")";
 
-		int headerOffset = firstNonWhitespaceOffset(s, statementStart, openParenAbs);
+		int headerOffset = firstNonWhitespaceOffset(s, effectiveHeaderStart, openParenAbs);
 		int startLine = scanned.lineAt(headerOffset);
 		int endLine;
 		if (hasBody) {
@@ -285,7 +299,8 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 			}
 			if (c == '(') {
 				String callee = extractPrecedingIdentifier(s, i);
-				if (callee != null && !CONTROL_KEYWORDS.contains(callee) && !isPrecededByNewKeyword(s, i, callee)) {
+				if (callee != null && !CONTROL_KEYWORDS.contains(callee)
+						&& !isPrecededByNonCallKeyword(s, i, callee)) {
 					int closeParen = scanned.findMatchingParen(i);
 					if (closeParen > i && closeParen <= limit) {
 						int argCount = scanned.countArguments(i);
@@ -460,25 +475,54 @@ public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 		return s.substring(start, end);
 	}
 
-	private static boolean isPrecededByNewKeyword(String s, int openParenIndex, String callee) {
+	private static boolean isPrecededByNonCallKeyword(String s, int openParenIndex, String callee) {
 		int calleeStart = s.lastIndexOf(callee, openParenIndex);
 		if (calleeStart < 0) {
 			return false;
 		}
 		int i = calleeStart - 1;
-		// Skip optional generic type args <...> on constructor call like new Box<String>(1)
 		while (i >= 0 && Character.isWhitespace(s.charAt(i))) {
 			i--;
 		}
 		if (i >= 0 && s.charAt(i) == '.') {
 			return false;
 		}
+		if (isPrecededWord(s, i, "new") || isPrecededWord(s, i, "case") || isPrecededWord(s, i, "instanceof")) {
+			return true;
+		}
+		// Handle nested record patterns inside case/instanceof (e.g. case Wrapper(Point(int x, int y)))
+		int j = i;
+		while (j >= 0) {
+			char ch = s.charAt(j);
+			if (ch == ';' || ch == '{' || ch == '}' || ch == '=' || ch == '>') {
+				return false;
+			}
+			if (Character.isJavaIdentifierPart(ch)) {
+				int end = j + 1;
+				while (j >= 0 && Character.isJavaIdentifierPart(s.charAt(j))) {
+					j--;
+				}
+				String word = s.substring(j + 1, end);
+				if ("when".equals(word) || "return".equals(word)) {
+					return false;
+				}
+				if ("case".equals(word) || "instanceof".equals(word)) {
+					return true;
+				}
+				continue;
+			}
+			j--;
+		}
+		return false;
+	}
+
+	private static boolean isPrecededWord(String s, int wordEndInclusive, String expected) {
+		int i = wordEndInclusive;
 		int end = i + 1;
 		while (i >= 0 && Character.isJavaIdentifierPart(s.charAt(i))) {
 			i--;
 		}
-		String prevWord = s.substring(i + 1, end);
-		return "new".equals(prevWord);
+		return expected.equals(s.substring(i + 1, end));
 	}
 
 	private static String extractReceiverBeforeCallee(String s, int openParenIndex, String callee) {

@@ -39,6 +39,7 @@ public class PythonSymbolExtractor implements LanguageSymbolExtractor {
 		final int startLine;
 		final String signature;
 		final List<String> paramTypes;
+		final int minRequiredParams;
 		int lastContentLine;
 
 		ScopeFrame(
@@ -49,7 +50,8 @@ public class PythonSymbolExtractor implements LanguageSymbolExtractor {
 				int indent,
 				int startLine,
 				String signature,
-				List<String> paramTypes
+				List<String> paramTypes,
+				int minRequiredParams
 		) {
 			this.kind = kind;
 			this.name = name;
@@ -59,6 +61,7 @@ public class PythonSymbolExtractor implements LanguageSymbolExtractor {
 			this.startLine = startLine;
 			this.signature = signature;
 			this.paramTypes = paramTypes;
+			this.minRequiredParams = minRequiredParams;
 			this.lastContentLine = startLine;
 		}
 	}
@@ -143,7 +146,8 @@ public class PythonSymbolExtractor implements LanguageSymbolExtractor {
 						indent,
 						lineNum,
 						name,
-						List.of()
+						List.of(),
+						0
 				));
 				pendingDecorators.clear();
 				continue;
@@ -161,9 +165,12 @@ public class PythonSymbolExtractor implements LanguageSymbolExtractor {
 						&& scopeStack.peek().kind == SymbolKind.CLASS;
 
 				List<String> paramTypes = List.of();
+				int minRequiredParams = 0;
 				if (closeParenAbs > openParenAbs) {
 					String insideParens = s.substring(openParenAbs + 1, closeParenAbs);
-					paramTypes = parsePythonParameters(insideParens, insideClass, pendingDecorators);
+					ParsedPythonParams parsed = parsePythonParametersDetailed(insideParens, insideClass, pendingDecorators);
+					paramTypes = parsed.types();
+					minRequiredParams = parsed.minRequired();
 				}
 
 				String signature = name + "(" + String.join(", ", paramTypes) + ")";
@@ -178,7 +185,8 @@ public class PythonSymbolExtractor implements LanguageSymbolExtractor {
 						indent,
 						lineNum,
 						signature,
-						paramTypes
+						paramTypes,
+						minRequiredParams
 				));
 				pendingDecorators.clear();
 				continue;
@@ -208,24 +216,29 @@ public class PythonSymbolExtractor implements LanguageSymbolExtractor {
 				frame.paramTypes,
 				frame.paramTypes.size(),
 				frame.startLine,
-				Math.max(frame.startLine, frame.lastContentLine)
+				Math.max(frame.startLine, frame.lastContentLine),
+				frame.minRequiredParams
 		));
 	}
 
-	private static List<String> parsePythonParameters(
+	private record ParsedPythonParams(List<String> types, int minRequired) {
+	}
+
+	private static ParsedPythonParams parsePythonParametersDetailed(
 			String insideParens,
 			boolean insideClass,
 			List<String> decorators
 	) {
 		List<String> rawParams = SourceScanner.splitTopLevelParameters(insideParens);
 		if (rawParams.isEmpty()) {
-			return List.of();
+			return new ParsedPythonParams(List.of(), 0);
 		}
 
 		boolean isStaticMethod = decorators.stream()
 				.anyMatch(d -> "staticmethod".equals(d) || d.endsWith(".staticmethod"));
 
 		List<String> types = new ArrayList<>();
+		int requiredCount = 0;
 		for (int i = 0; i < rawParams.size(); i++) {
 			String raw = rawParams.get(i).trim();
 			if (raw.isEmpty() || "/".equals(raw) || "*".equals(raw)) {
@@ -238,9 +251,12 @@ public class PythonSymbolExtractor implements LanguageSymbolExtractor {
 				continue;
 			}
 
+			if (!raw.startsWith("*") && findTopLevelChar(raw, '=') < 0) {
+				requiredCount++;
+			}
 			types.add(normalizePythonParamType(raw));
 		}
-		return List.copyOf(types);
+		return new ParsedPythonParams(List.copyOf(types), requiredCount);
 	}
 
 	private static String extractPythonParamName(String raw) {
