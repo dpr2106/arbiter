@@ -4,6 +4,7 @@ import io.arbiter.lease.DiffHunkParser.ParsedFileChange;
 import io.arbiter.lease.LeaseRegistry;
 import io.arbiter.worktree.AgentRecord;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,6 +28,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class SecretFirewall {
 
+	public static final int MAX_UNTRACKED_SCAN_BYTES = 2 * 1024 * 1024;
 	private static final int MAX_SNIPPET_LENGTH = 160;
 	private static final Pattern HUNK_LINE_PATTERN =
 			Pattern.compile("^@@ -\\d+(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@.*$");
@@ -42,6 +44,15 @@ public class SecretFirewall {
 	);
 	private static final Pattern GITHUB_TOKEN_PATTERN = Pattern.compile(
 			"\\b((?:ghp|gho|ghu|ghs)_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\\b"
+	);
+	private static final Pattern STRIPE_KEY_PATTERN = Pattern.compile(
+			"\\b((?:sk|rk)_live_[A-Za-z0-9]{16,})\\b"
+	);
+	private static final Pattern SLACK_TOKEN_PATTERN = Pattern.compile(
+			"\\b(xox[bpars]-[A-Za-z0-9-]{16,})\\b"
+	);
+	private static final Pattern URL_CREDENTIAL_PATTERN = Pattern.compile(
+			"\\b[a-zA-Z][a-zA-Z0-9+.-]*://([^\\s/:@'\"`]+):([^\\s/@'\"`]{6,})@[^\\s/'\"`]+"
 	);
 	private static final Pattern JWT_PATTERN = Pattern.compile(
 			"\\b(eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\\b"
@@ -142,8 +153,8 @@ public class SecretFirewall {
 			return;
 		}
 		byte[] raw;
-		try {
-			raw = Files.readAllBytes(target);
+		try (InputStream in = Files.newInputStream(target)) {
+			raw = in.readNBytes(MAX_UNTRACKED_SCAN_BYTES);
 		} catch (IOException ex) {
 			return;
 		}
@@ -227,6 +238,18 @@ public class SecretFirewall {
 				lineContent, allowlist, seenTokens, matches
 		);
 		collectRegexMatches(
+				STRIPE_KEY_PATTERN, 1, "Stripe API key", "CRITICAL", false,
+				lineContent, allowlist, seenTokens, matches
+		);
+		collectRegexMatches(
+				SLACK_TOKEN_PATTERN, 1, "Slack token", "CRITICAL", false,
+				lineContent, allowlist, seenTokens, matches
+		);
+		collectRegexMatches(
+				URL_CREDENTIAL_PATTERN, 2, "URL embedded credential", "CRITICAL", false,
+				lineContent, allowlist, seenTokens, matches
+		);
+		collectRegexMatches(
 				JWT_PATTERN, 1, "JWT/Bearer token", "HIGH", false,
 				lineContent, allowlist, seenTokens, matches
 		);
@@ -235,7 +258,7 @@ public class SecretFirewall {
 		while (assignMatcher.find()) {
 			String keyName = assignMatcher.group(1);
 			String candidate = assignMatcher.group(3) != null ? assignMatcher.group(3) : assignMatcher.group(4);
-			if (candidate == null || seenTokens.contains(candidate)) {
+			if (candidate == null || containsKnownSecret(seenTokens, candidate)) {
 				continue;
 			}
 			if (candidate.length() < config.minSecretTokenLength()) {
@@ -316,14 +339,28 @@ public class SecretFirewall {
 	}
 
 	private static String redactLine(String lineContent, List<DetectedSecret> matches) {
+		List<DetectedSecret> ordered = new ArrayList<>(matches);
+		ordered.sort((a, b) -> Integer.compare(b.secretValue().length(), a.secretValue().length()));
 		String redacted = lineContent;
-		for (DetectedSecret match : matches) {
+		for (DetectedSecret match : ordered) {
 			String replacement = match.headerOnly()
 					? "[REDACTED_KEY_HEADER]"
 					: redactSecret(match.secretValue());
 			redacted = redacted.replace(match.secretValue(), replacement);
 		}
 		return redacted;
+	}
+
+	private static boolean containsKnownSecret(Set<String> seenTokens, String candidate) {
+		if (seenTokens.contains(candidate)) {
+			return true;
+		}
+		for (String seen : seenTokens) {
+			if (candidate.contains(seen)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public static String redactSecret(String rawSecret) {
