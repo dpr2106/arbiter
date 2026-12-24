@@ -112,7 +112,9 @@ public class ArbiterPolicyLoader {
 
 		LoaderOptions options = new LoaderOptions();
 		options.setAllowDuplicateKeys(false);
-		options.setMaxAliasesForCollections(50);
+		options.setAllowRecursiveKeys(false);
+		options.setMaxAliasesForCollections(10);
+		options.setNestingDepthLimit(25);
 		options.setCodePointLimit(MAX_YAML_BYTES);
 
 		Object loaded;
@@ -193,13 +195,13 @@ public class ArbiterPolicyLoader {
 				root, "minentropythreshold",
 				secretMap, "minentropythreshold",
 				defaults.minEntropyThreshold(),
-				val -> toNonNegativeDouble(val, "minEntropyThreshold")
+				val -> toEntropyThreshold(val, "minEntropyThreshold")
 		);
 		int minSecretTokenLength = firstPresent(
 				root, "minsecrettokenlength",
 				secretMap, "minsecrettokenlength",
 				defaults.minSecretTokenLength(),
-				val -> toNonNegativeInt(val, "minSecretTokenLength")
+				val -> toPositiveInt(val, "minSecretTokenLength")
 		);
 		List<String> secretAllowlistPatterns = firstPresent(
 				root, "secretallowlistpatterns",
@@ -224,13 +226,13 @@ public class ArbiterPolicyLoader {
 				root, "loopwindowseconds",
 				loopMap, "windowseconds",
 				defaults.loopWindowSeconds(),
-				val -> toNonNegativeInt(val, "loopWindowSeconds")
+				val -> toPositiveInt(val, "loopWindowSeconds")
 		);
 		int maxOscillations = firstPresent(
 				root, "maxoscillations",
 				loopMap, "maxoscillations",
 				defaults.maxOscillations(),
-				val -> toNonNegativeInt(val, "maxOscillations")
+				val -> toPositiveInt(val, "maxOscillations")
 		);
 		int maxRapidEditsSameFile = firstPresent(
 				root, "maxrapideditssamefile",
@@ -327,8 +329,9 @@ public class ArbiterPolicyLoader {
 		}
 		List<String> out = new ArrayList<>(list.size());
 		for (Object item : list) {
-			if (item == null || String.valueOf(item).isBlank()) {
-				throw new WorktreeException(HttpStatus.BAD_REQUEST, fieldName + " must not contain blank entries");
+			if (item == null || item instanceof Map<?, ?> || item instanceof List<?>
+					|| String.valueOf(item).isBlank()) {
+				throw new WorktreeException(HttpStatus.BAD_REQUEST, fieldName + " must contain non-blank scalar strings");
 			}
 			out.add(String.valueOf(item).trim());
 		}
@@ -383,13 +386,24 @@ public class ArbiterPolicyLoader {
 		return parsed;
 	}
 
-	private static double toNonNegativeDouble(Object value, String fieldName) {
+	private static int toPositiveInt(Object value, String fieldName) {
+		int parsed = toNonNegativeInt(value, fieldName);
+		if (parsed <= 0) {
+			throw new WorktreeException(HttpStatus.BAD_REQUEST, fieldName + " must be > 0: " + parsed);
+		}
+		return parsed;
+	}
+
+	private static double toEntropyThreshold(Object value, String fieldName) {
 		if (!(value instanceof Number num)) {
 			throw new WorktreeException(HttpStatus.BAD_REQUEST, fieldName + " must be a number");
 		}
 		double parsed = num.doubleValue();
-		if (Double.isNaN(parsed) || Double.isInfinite(parsed) || parsed < 0.0) {
-			throw new WorktreeException(HttpStatus.BAD_REQUEST, fieldName + " must be a finite non-negative number");
+		if (Double.isNaN(parsed) || Double.isInfinite(parsed) || parsed <= 0.0 || parsed > 8.0) {
+			throw new WorktreeException(
+					HttpStatus.BAD_REQUEST,
+					fieldName + " must be > 0.0 and <= 8.0: " + parsed
+			);
 		}
 		return parsed;
 	}

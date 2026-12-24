@@ -29,6 +29,8 @@ public record ArbiterPolicyConfig(
 	public static final List<String> DEFAULT_PROTECTED_PATHS = List.of(
 			".env",
 			".env.*",
+			"arbiter.yml",
+			".arbiter.yml",
 			"**/*.pem",
 			"**/*.key",
 			"**/id_rsa*",
