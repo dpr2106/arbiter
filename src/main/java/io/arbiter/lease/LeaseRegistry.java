@@ -50,6 +50,7 @@ public class LeaseRegistry implements ApplicationRunner {
 	private static final Pattern AGENT_ID_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{1,40}$");
 	private static final Pattern STATUS_PATTERN = Pattern.compile("^[A-Za-z_]{1,20}$");
 	private static final Pattern WINDOWS_DRIVE_PATTERN = Pattern.compile("^[a-zA-Z]:/.*$");
+	private static final Pattern WINDOWS_DRIVE_PREFIX_PATTERN = Pattern.compile("^[a-zA-Z]:.*$");
 	private static final boolean IS_WINDOWS =
 			System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
 
@@ -605,6 +606,11 @@ public class LeaseRegistry implements ApplicationRunner {
 			candidate = candidate.substring(2);
 		}
 
+		if (WINDOWS_DRIVE_PREFIX_PATTERN.matcher(candidate).matches()
+				&& !WINDOWS_DRIVE_PATTERN.matcher(candidate).matches()) {
+			throw new WorktreeException(HttpStatus.BAD_REQUEST, "Drive-relative filePath is not allowed: " + rawFilePath);
+		}
+
 		boolean looksAbsolute = candidate.startsWith("/") || WINDOWS_DRIVE_PATTERN.matcher(candidate).matches();
 		if (looksAbsolute) {
 			String absNormalized;
@@ -622,7 +628,10 @@ public class LeaseRegistry implements ApplicationRunner {
 			if (absKey.startsWith(repoPrefix)) {
 				candidate = absNormalized.substring(repoPrefix.length());
 			} else {
-				candidate = absNormalized;
+				throw new WorktreeException(
+						HttpStatus.BAD_REQUEST,
+						"filePath must reside within repository root: " + rawFilePath
+				);
 			}
 		}
 
