@@ -54,7 +54,8 @@ class ArbiterApplicationTests {
 				.map(row -> String.valueOf(row.get("name")))
 				.toList();
 		assertThat(leaseCols).containsExactly(
-				"lease_id", "agent_id", "repo_path", "file_path", "start_line", "end_line", "acquired_at", "updated_at"
+				"lease_id", "agent_id", "repo_path", "file_path", "start_line", "end_line", "acquired_at", "updated_at",
+				"diff_snippet"
 		);
 
 		List<String> conflictCols = jdbcTemplate.queryForList("PRAGMA table_info(conflicts);").stream()
@@ -87,6 +88,14 @@ class ArbiterApplicationTests {
 				.toList();
 		assertThat(snapshotCols).containsExactly(
 				"snapshot_id", "agent_id", "repo_path", "git_ref", "reason", "created_at", "file_summary"
+		);
+
+		List<String> suppressionCols = jdbcTemplate.queryForList("PRAGMA table_info(resolved_suppressions);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(suppressionCols).containsExactly(
+				"suppression_id", "repo_path", "file_path", "related_file_path", "symbol_name",
+				"conflict_type", "owner_agent_id", "colliding_agent_id", "fingerprint", "created_at"
 		);
 	}
 

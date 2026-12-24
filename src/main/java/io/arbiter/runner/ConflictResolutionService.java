@@ -216,6 +216,7 @@ public class ConflictResolutionService {
 
 	private SnapshotRecord resolveMarkResolved(ConflictRecord conflict) {
 		leaseRegistry.markConflictResolved(conflict.conflictId());
+		leaseRegistry.suppressResolvedConflict(conflict);
 		return null;
 	}
 

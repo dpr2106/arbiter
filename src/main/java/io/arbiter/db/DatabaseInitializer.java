@@ -75,6 +75,24 @@ public class DatabaseInitializer implements ApplicationRunner {
 				""");
 
 		migrateConflictsColumns();
+		migrateLeasesColumns();
+
+		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS resolved_suppressions (
+					suppression_id TEXT PRIMARY KEY,
+					repo_path TEXT NOT NULL,
+					file_path TEXT NOT NULL,
+					related_file_path TEXT,
+					symbol_name TEXT,
+					conflict_type TEXT NOT NULL,
+					owner_agent_id TEXT NOT NULL,
+					colliding_agent_id TEXT NOT NULL,
+					fingerprint TEXT NOT NULL,
+					created_at TEXT NOT NULL
+				)
+				""");
+
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_resolved_suppressions_lookup ON resolved_suppressions(repo_path, conflict_type, fingerprint)");
 
 		jdbcTemplate.execute("""
 				CREATE TABLE IF NOT EXISTS symbol_leases (
@@ -130,20 +148,28 @@ public class DatabaseInitializer implements ApplicationRunner {
 	}
 
 	private void migrateConflictsColumns() {
-		Set<String> existingColumns = new HashSet<>(jdbcTemplate.query(
-				"PRAGMA table_info(conflicts);",
-				(rs, rowNum) -> rs.getString("name").toLowerCase(Locale.ROOT)
-		));
-
-		addColumnIfMissing(existingColumns, "conflict_type", "TEXT NOT NULL DEFAULT 'LINE_HUNK'");
-		addColumnIfMissing(existingColumns, "symbol_name", "TEXT");
-		addColumnIfMissing(existingColumns, "related_file_path", "TEXT");
-		addColumnIfMissing(existingColumns, "severity", "TEXT NOT NULL DEFAULT 'HIGH'");
+		Set<String> existingColumns = listTableColumns("conflicts");
+		addColumnIfMissing("conflicts", existingColumns, "conflict_type", "TEXT NOT NULL DEFAULT 'LINE_HUNK'");
+		addColumnIfMissing("conflicts", existingColumns, "symbol_name", "TEXT");
+		addColumnIfMissing("conflicts", existingColumns, "related_file_path", "TEXT");
+		addColumnIfMissing("conflicts", existingColumns, "severity", "TEXT NOT NULL DEFAULT 'HIGH'");
 	}
 
-	private void addColumnIfMissing(Set<String> existingColumns, String columnName, String definition) {
+	private void migrateLeasesColumns() {
+		Set<String> existingColumns = listTableColumns("leases");
+		addColumnIfMissing("leases", existingColumns, "diff_snippet", "TEXT");
+	}
+
+	private Set<String> listTableColumns(String tableName) {
+		return new HashSet<>(jdbcTemplate.query(
+				"PRAGMA table_info(" + tableName + ");",
+				(rs, rowNum) -> rs.getString("name").toLowerCase(Locale.ROOT)
+		));
+	}
+
+	private void addColumnIfMissing(String tableName, Set<String> existingColumns, String columnName, String definition) {
 		if (!existingColumns.contains(columnName.toLowerCase(Locale.ROOT))) {
-			jdbcTemplate.execute("ALTER TABLE conflicts ADD COLUMN " + columnName + " " + definition);
+			jdbcTemplate.execute("ALTER TABLE " + tableName + " ADD COLUMN " + columnName + " " + definition);
 		}
 	}
 
