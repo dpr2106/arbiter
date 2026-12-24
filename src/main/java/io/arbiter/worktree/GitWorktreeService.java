@@ -292,13 +292,14 @@ public class GitWorktreeService {
 			throw new WorktreeException(HttpStatus.BAD_REQUEST, "Invalid rollback target path: " + normalizedFilePath);
 		}
 
-		GitResult trackedCheck = runGit(
+		runGit(worktreePath, List.of("reset", "--quiet", "HEAD", "--", actualRelPath));
+
+		GitResult headCheck = runGit(
 				worktreePath,
-				List.of("ls-files", "--error-unmatch", "--", actualRelPath)
+				List.of("ls-tree", "-r", "--name-only", "HEAD", "--", actualRelPath)
 		);
 
-		if (trackedCheck.exitCode() == 0) {
-			runGit(worktreePath, List.of("reset", "--quiet", "HEAD", "--", actualRelPath));
+		if (headCheck.exitCode() == 0 && !headCheck.output().isBlank()) {
 			GitResult checkout = runGit(
 					worktreePath,
 					List.of("checkout", "HEAD", "--", actualRelPath)

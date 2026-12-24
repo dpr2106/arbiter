@@ -148,6 +148,12 @@ public class PolicyController {
 					"Policy violation " + existing.violationId() + " is already " + existing.status()
 			);
 		}
+		if ("ROLLBACK_FILE".equals(action) && (existing.filePath() == null || existing.filePath().isBlank())) {
+			throw new WorktreeException(
+					HttpStatus.BAD_REQUEST,
+					"ROLLBACK_FILE requires a violation associated with a specific file (filePath is missing)"
+			);
+		}
 
 		SnapshotRecord snapshot = null;
 		PolicyViolationRecord updated;
