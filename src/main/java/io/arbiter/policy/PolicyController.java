@@ -35,6 +35,7 @@ public class PolicyController {
 
 	private final ArbiterPolicyLoader policyLoader;
 	private final PolicyViolationRegistry violationRegistry;
+	private final EditLoopBreaker editLoopBreaker;
 	private final GitWorktreeService gitWorktreeService;
 	private final SnapshotService snapshotService;
 	private final LeaseRegistry leaseRegistry;
@@ -45,6 +46,7 @@ public class PolicyController {
 	public PolicyController(
 			ArbiterPolicyLoader policyLoader,
 			PolicyViolationRegistry violationRegistry,
+			EditLoopBreaker editLoopBreaker,
 			GitWorktreeService gitWorktreeService,
 			SnapshotService snapshotService,
 			LeaseRegistry leaseRegistry,
@@ -54,6 +56,7 @@ public class PolicyController {
 	) {
 		this.policyLoader = policyLoader;
 		this.violationRegistry = violationRegistry;
+		this.editLoopBreaker = editLoopBreaker;
 		this.gitWorktreeService = gitWorktreeService;
 		this.snapshotService = snapshotService;
 		this.leaseRegistry = leaseRegistry;
@@ -172,6 +175,7 @@ public class PolicyController {
 				gitWorktreeService.rollbackFileInWorktree(Path.of(agent.worktreePath()), existing.filePath());
 				leaseRegistry.releaseAgentFileLeases(agent.agentId(), existing.repoPath(), existing.filePath());
 				symbolLeaseRegistry.removeAgentFileState(agent.agentId(), existing.repoPath(), existing.filePath());
+				editLoopBreaker.purgeAgentFile(agent.agentId(), existing.repoPath(), existing.filePath());
 			}
 			updated = violationRegistry.updateStatus(existing.violationId(), "RESOLVED");
 			if ("ACTIVE".equals(agent.status())) {
