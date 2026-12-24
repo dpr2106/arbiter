@@ -112,7 +112,8 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 					"""
 					SELECT sc.agent_id, sc.repo_path, sc.file_path, sc.symbol_name, sc.qualified_name,
 					       sc.previous_signature, sc.current_signature, sc.previous_param_count,
-					       sc.current_param_count, sc.change_kind, sc.start_line, sc.end_line, sc.diff_snippet
+					       sc.current_param_count, sc.change_kind, sc.start_line, sc.end_line, sc.diff_snippet,
+					       sc.previous_min_param_count, sc.current_min_param_count
 					FROM signature_changes sc
 					INNER JOIN agents a ON sc.agent_id = a.agent_id
 					WHERE a.status = 'ACTIVE'
@@ -121,17 +122,21 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 						String agentId = rs.getString("agent_id");
 						String normRepo = LeaseRegistry.normalizeRepoPath(rs.getString("repo_path"));
 						String displayFile = LeaseRegistry.normalizeFilePath(normRepo, rs.getString("file_path"));
+						int prevMax = rs.getInt("previous_param_count");
+						int curMax = rs.getInt("current_param_count");
 						SignatureChange change = new SignatureChange(
 								displayFile,
 								rs.getString("symbol_name"),
 								rs.getString("qualified_name"),
 								rs.getString("previous_signature"),
 								rs.getString("current_signature"),
-								rs.getInt("previous_param_count"),
-								rs.getInt("current_param_count"),
+								prevMax,
+								curMax,
 								SignatureChange.ChangeKind.valueOf(rs.getString("change_kind")),
 								rs.getInt("start_line"),
-								rs.getInt("end_line")
+								rs.getInt("end_line"),
+								rs.getInt("previous_min_param_count"),
+								rs.getInt("current_min_param_count")
 						);
 						RepoAgentKey raKey = new RepoAgentKey(normRepo, agentId);
 						signatureChangesByAgent.computeIfAbsent(raKey, ignored -> new ArrayList<>()).add(change);
@@ -290,8 +295,9 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 								INSERT INTO signature_changes (
 									signature_change_id, agent_id, repo_path, file_path, symbol_name, qualified_name,
 									previous_signature, current_signature, previous_param_count, current_param_count,
-									change_kind, start_line, end_line, diff_snippet
-								) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+									change_kind, start_line, end_line, diff_snippet,
+									previous_min_param_count, current_min_param_count
+								) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 								""",
 								UUID.randomUUID().toString(),
 								agentId,
@@ -306,7 +312,9 @@ public class SymbolLeaseRegistry implements ApplicationRunner {
 								sc.changeKind().name(),
 								sc.startLine(),
 								sc.endLine(),
-								diffSnippet
+								diffSnippet,
+								sc.previousMinParamCount(),
+								sc.currentMinParamCount()
 						);
 					}
 				}

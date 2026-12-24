@@ -152,7 +152,9 @@ public class SemanticConflictAnalyzer {
 						sc.currentParamCount(),
 						sc.changeKind(),
 						sc.startLine(),
-						sc.endLine()
+						sc.endLine(),
+						sc.previousMinParamCount(),
+						sc.currentMinParamCount()
 				));
 			}
 
@@ -291,7 +293,7 @@ public class SemanticConflictAnalyzer {
 	private static boolean matchesBreakingArity(DependencyEdge edge, SignatureChange sigChange) {
 		boolean nameMatches = edge.symbolName().equals(sigChange.symbolName())
 				|| edge.symbolName().equals(sigChange.qualifiedName());
-		return nameMatches && edge.argCount() == sigChange.previousParamCount();
+		return nameMatches && sigChange.breaksArity(edge.argCount());
 	}
 
 	private static List<SymbolDefinition> collectTouchedCallables(

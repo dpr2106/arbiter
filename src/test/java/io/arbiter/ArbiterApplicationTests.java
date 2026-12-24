@@ -81,7 +81,8 @@ class ArbiterApplicationTests {
 		assertThat(sigChangeCols).containsExactly(
 				"signature_change_id", "agent_id", "repo_path", "file_path", "symbol_name", "qualified_name",
 				"previous_signature", "current_signature", "previous_param_count", "current_param_count",
-				"change_kind", "start_line", "end_line", "diff_snippet"
+				"change_kind", "start_line", "end_line", "diff_snippet",
+				"previous_min_param_count", "current_min_param_count"
 		);
 
 		List<String> depEdgeCols = jdbcTemplate.queryForList("PRAGMA table_info(dependency_edges);").stream()

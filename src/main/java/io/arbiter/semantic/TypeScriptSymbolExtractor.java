@@ -251,6 +251,7 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 
 		String inside = s.substring(openParenAbs + 1, closeParenAbs);
 		List<String> params = parseNormalizedParams(inside);
+		int minRequired = computeMinRequiredParams(inside);
 		String sig = name + "(" + String.join(", ", params) + ")";
 		int startOffset = firstNonWhitespace(s, statementStart, openBraceIndex);
 		int closeBrace = scanned.findMatchingBrace(openBraceIndex);
@@ -266,7 +267,8 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 				params,
 				params.size(),
 				scanned.lineAt(startOffset),
-				endLine
+				endLine,
+				minRequired
 		);
 	}
 
@@ -308,6 +310,7 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 
 		String inside = s.substring(openParenAbs + 1, closeParenAbs);
 		List<String> params = parseNormalizedParams(inside);
+		int minRequired = computeMinRequiredParams(inside);
 		String sig = name + "(" + String.join(", ", params) + ")";
 		int startOffset = firstNonWhitespace(s, statementStart, openBraceIndex);
 		int closeBrace = scanned.findMatchingBrace(openBraceIndex);
@@ -322,7 +325,8 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 				params,
 				params.size(),
 				scanned.lineAt(startOffset),
-				endLine
+				endLine,
+				minRequired
 		);
 	}
 
@@ -352,8 +356,10 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 			return null;
 		}
 
+		int minRequired;
 		if (singleParam != null) {
 			params = List.of("any");
+			minRequired = 1;
 		} else {
 			int openParenAbs = statementStart + m.end() - 1;
 			if (openParenAbs < 0 || openParenAbs >= terminatorIndex || s.charAt(openParenAbs) != '(') {
@@ -364,7 +370,9 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 				return null;
 			}
 			declarationParens.add(openParenAbs);
-			params = parseNormalizedParams(s.substring(openParenAbs + 1, closeParenAbs));
+			String inside = s.substring(openParenAbs + 1, closeParenAbs);
+			params = parseNormalizedParams(inside);
+			minRequired = computeMinRequiredParams(inside);
 		}
 
 		String sig = name + "(" + String.join(", ", params) + ")";
@@ -387,7 +395,8 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 				params,
 				params.size(),
 				scanned.lineAt(startOffset),
-				endLine
+				endLine,
+				minRequired
 		);
 	}
 
@@ -425,6 +434,30 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 			}
 			i++;
 		}
+	}
+
+	private static int computeMinRequiredParams(String insideParens) {
+		List<String> rawParams = SourceScanner.splitTopLevelParameters(insideParens);
+		int lastRequired = -1;
+		for (int i = 0; i < rawParams.size(); i++) {
+			if (!isOptionalTsParam(rawParams.get(i))) {
+				lastRequired = i;
+			}
+		}
+		return lastRequired + 1;
+	}
+
+	private static boolean isOptionalTsParam(String rawParam) {
+		String cleaned = rawParam.trim();
+		if (cleaned.startsWith("...")) {
+			return true;
+		}
+		if (findTopLevelChar(cleaned, '=') >= 0) {
+			return true;
+		}
+		int colon = findTopLevelChar(cleaned, ':');
+		String beforeColon = colon >= 0 ? cleaned.substring(0, colon).trim() : cleaned;
+		return beforeColon.endsWith("?");
 	}
 
 	private static List<String> parseNormalizedParams(String insideParens) {

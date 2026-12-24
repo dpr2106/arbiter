@@ -40,7 +40,9 @@ public class SignatureDiffDetector {
 						-1,
 						ChangeKind.REMOVED,
 						baseSym.startLine(),
-						baseSym.endLine()
+						baseSym.endLine(),
+						baseSym.minRequiredParams(),
+						-1
 				));
 			}
 			return List.copyOf(allRemoved);
@@ -67,13 +69,15 @@ public class SignatureDiffDetector {
 						-1,
 						ChangeKind.REMOVED,
 						baseSym.startLine(),
-						baseSym.endLine()
+						baseSym.endLine(),
+						baseSym.minRequiredParams(),
+						-1
 				));
 				continue;
 			}
 
 			boolean arityPreserved = currentMatches.stream()
-					.anyMatch(cur -> cur.paramCount() == baseSym.paramCount());
+					.anyMatch(cur -> cur.coversArityRangeOf(baseSym));
 			if (arityPreserved) {
 				continue;
 			}
@@ -90,7 +94,9 @@ public class SignatureDiffDetector {
 					replacement.paramCount(),
 					ChangeKind.MODIFIED,
 					replacement.startLine(),
-					replacement.endLine()
+					replacement.endLine(),
+					baseSym.minRequiredParams(),
+					replacement.minRequiredParams()
 			));
 		}
 

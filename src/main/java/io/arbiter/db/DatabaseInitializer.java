@@ -129,9 +129,13 @@ public class DatabaseInitializer implements ApplicationRunner {
 					start_line INTEGER NOT NULL,
 					end_line INTEGER NOT NULL,
 					diff_snippet TEXT,
+					previous_min_param_count INTEGER NOT NULL DEFAULT 0,
+					current_min_param_count INTEGER NOT NULL DEFAULT 0,
 					FOREIGN KEY (agent_id) REFERENCES agents(agent_id) ON DELETE CASCADE
 				)
 				""");
+
+		migrateSignatureChangesColumns();
 
 		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_sig_changes_repo_agent ON signature_changes(repo_path, agent_id)");
 
@@ -197,6 +201,12 @@ public class DatabaseInitializer implements ApplicationRunner {
 	private void migrateLeasesColumns() {
 		Set<String> existingColumns = listTableColumns("leases");
 		addColumnIfMissing("leases", existingColumns, "diff_snippet", "TEXT");
+	}
+
+	private void migrateSignatureChangesColumns() {
+		Set<String> existingColumns = listTableColumns("signature_changes");
+		addColumnIfMissing("signature_changes", existingColumns, "previous_min_param_count", "INTEGER NOT NULL DEFAULT 0");
+		addColumnIfMissing("signature_changes", existingColumns, "current_min_param_count", "INTEGER NOT NULL DEFAULT 0");
 	}
 
 	private Set<String> listTableColumns(String tableName) {

@@ -257,6 +257,7 @@ public class CppSymbolExtractor implements LanguageSymbolExtractor {
 		declarationParens.add(openParenAbs);
 		String insideParens = s.substring(openParenAbs + 1, closeParenAbs);
 		List<String> paramTypes = parseCppParams(insideParens);
+		int minRequired = computeMinRequiredCppParams(insideParens);
 		String signature = simpleName + "(" + String.join(", ", paramTypes) + ")";
 
 		String enclosingType;
@@ -287,7 +288,8 @@ public class CppSymbolExtractor implements LanguageSymbolExtractor {
 				paramTypes,
 				paramTypes.size(),
 				scanned.lineAt(startOffset),
-				endLine
+				endLine,
+				minRequired
 		);
 	}
 
@@ -336,6 +338,25 @@ public class CppSymbolExtractor implements LanguageSymbolExtractor {
 			types.add(normalizeCppParamType(raw));
 		}
 		return List.copyOf(types);
+	}
+
+	private static int computeMinRequiredCppParams(String insideParens) {
+		String trimmed = insideParens.trim();
+		if (trimmed.isEmpty() || "void".equals(trimmed)) {
+			return 0;
+		}
+		List<String> rawParams = SourceScanner.splitTopLevelParameters(trimmed);
+		int requiredCount = 0;
+		for (int i = 0; i < rawParams.size(); i++) {
+			String raw = rawParams.get(i).trim();
+			if (i == 0 && (raw.startsWith("this ") || raw.startsWith("this\t") || raw.startsWith("this\n"))) {
+				continue;
+			}
+			if (findTopLevelChar(raw, '=') < 0) {
+				requiredCount++;
+			}
+		}
+		return requiredCount;
 	}
 
 	private static String normalizeCppParamType(String rawParam) {
