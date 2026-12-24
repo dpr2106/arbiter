@@ -103,6 +103,21 @@ class DatabaseMigrationTest {
 				"symbol_lease_id", "agent_id", "repo_path", "file_path", "symbol_name", "symbol_kind",
 				"signature", "param_count", "start_line", "end_line", "updated_at"
 		);
+
+		List<String> policyViolationCols = jdbcTemplate.queryForList("PRAGMA table_info(policy_violations);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(policyViolationCols).containsExactly(
+				"violation_id", "agent_id", "repo_path", "file_path", "rule_type", "severity",
+				"action", "detail", "redacted_snippet", "status", "fingerprint", "detected_at", "resolved_at"
+		);
+
+		List<String> editHistoryCols = jdbcTemplate.queryForList("PRAGMA table_info(agent_edit_history);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(editHistoryCols).containsExactly(
+				"entry_id", "agent_id", "repo_path", "file_path", "content_hash", "diff_lines", "recorded_at"
+		);
 	}
 
 }
