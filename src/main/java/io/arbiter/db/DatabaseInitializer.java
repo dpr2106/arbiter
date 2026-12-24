@@ -188,6 +188,41 @@ public class DatabaseInitializer implements ApplicationRunner {
 				""");
 
 		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_snapshots_agent ON snapshots(agent_id, created_at)");
+
+		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS policy_violations (
+					violation_id TEXT PRIMARY KEY,
+					agent_id TEXT NOT NULL,
+					repo_path TEXT NOT NULL,
+					file_path TEXT,
+					rule_type TEXT NOT NULL,
+					severity TEXT NOT NULL,
+					action TEXT NOT NULL,
+					detail TEXT NOT NULL,
+					redacted_snippet TEXT,
+					status TEXT NOT NULL DEFAULT 'OPEN',
+					fingerprint TEXT NOT NULL,
+					detected_at TEXT NOT NULL,
+					resolved_at TEXT
+				)
+				""");
+
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_policy_violations_repo_status ON policy_violations(repo_path, status)");
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_policy_violations_agent ON policy_violations(agent_id)");
+
+		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS agent_edit_history (
+					entry_id TEXT PRIMARY KEY,
+					agent_id TEXT NOT NULL,
+					repo_path TEXT NOT NULL,
+					file_path TEXT NOT NULL,
+					content_hash TEXT NOT NULL,
+					diff_lines INTEGER NOT NULL,
+					recorded_at TEXT NOT NULL
+				)
+				""");
+
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_agent_edit_history_lookup ON agent_edit_history(agent_id, file_path, recorded_at)");
 	}
 
 	private void migrateConflictsColumns() {

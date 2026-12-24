@@ -6,6 +6,10 @@ import io.arbiter.lease.ConflictRecord;
 import io.arbiter.lease.LeaseRecord;
 import io.arbiter.lease.LeaseRegistry;
 import io.arbiter.lease.WorktreeWatcherService;
+import io.arbiter.policy.EditLoopBreaker;
+import io.arbiter.policy.PolicyRuleType;
+import io.arbiter.policy.PolicyViolationRecord;
+import io.arbiter.policy.PolicyViolationRegistry;
 import io.arbiter.runner.AgentRunnerService;
 import io.arbiter.semantic.SymbolLeaseRegistry;
 import io.arbiter.snapshot.SnapshotService;
@@ -47,6 +51,8 @@ public class DemoSimulatorService {
 	private final GitWorktreeService gitWorktreeService;
 	private final LeaseRegistry leaseRegistry;
 	private final SymbolLeaseRegistry symbolLeaseRegistry;
+	private final PolicyViolationRegistry policyViolationRegistry;
+	private final EditLoopBreaker editLoopBreaker;
 	private final WorktreeWatcherService worktreeWatcherService;
 	private final AgentRunnerService agentRunnerService;
 	private final SnapshotService snapshotService;
@@ -58,6 +64,8 @@ public class DemoSimulatorService {
 			GitWorktreeService gitWorktreeService,
 			LeaseRegistry leaseRegistry,
 			SymbolLeaseRegistry symbolLeaseRegistry,
+			PolicyViolationRegistry policyViolationRegistry,
+			EditLoopBreaker editLoopBreaker,
 			WorktreeWatcherService worktreeWatcherService,
 			AgentRunnerService agentRunnerService,
 			SnapshotService snapshotService,
@@ -68,6 +76,8 @@ public class DemoSimulatorService {
 		this.gitWorktreeService = gitWorktreeService;
 		this.leaseRegistry = leaseRegistry;
 		this.symbolLeaseRegistry = symbolLeaseRegistry;
+		this.policyViolationRegistry = policyViolationRegistry;
+		this.editLoopBreaker = editLoopBreaker;
 		this.worktreeWatcherService = worktreeWatcherService;
 		this.agentRunnerService = agentRunnerService;
 		this.snapshotService = snapshotService;
@@ -99,10 +109,10 @@ public class DemoSimulatorService {
 		String scenario = (rawScenario == null || rawScenario.isBlank())
 				? "line"
 				: rawScenario.trim().toLowerCase(Locale.ROOT);
-		if (!"line".equals(scenario) && !"semantic".equals(scenario)) {
+		if (!"line".equals(scenario) && !"semantic".equals(scenario) && !"policy".equals(scenario)) {
 			throw new WorktreeException(
 					HttpStatus.BAD_REQUEST,
-					"Invalid demo scenario (expected 'line' or 'semantic'): " + rawScenario
+					"Invalid demo scenario (expected 'line', 'semantic', or 'policy'): " + rawScenario
 			);
 		}
 
@@ -116,7 +126,7 @@ public class DemoSimulatorService {
 			);
 		}
 
-		initializeSandboxRepo();
+		initializeSandboxRepo("policy".equals(scenario));
 		String repoPath = sandboxDir.toString();
 
 		AgentRecord alpha = gitWorktreeService.createAgent(new CreateAgentRequest(ALPHA_ID, repoPath, null));
@@ -141,6 +151,8 @@ public class DemoSimulatorService {
 
 		if ("semantic".equals(scenario)) {
 			runSemanticScenario(alpha, beta, gamma, alphaReady, gammaDone, betaFrozen, failure);
+		} else if ("policy".equals(scenario)) {
+			runPolicyScenario(alpha, beta, gamma, alphaReady, gammaDone, betaFrozen, failure);
 		} else {
 			runLineScenario(alpha, beta, gamma, alphaReady, gammaDone, betaFrozen, failure);
 		}
@@ -157,7 +169,7 @@ public class DemoSimulatorService {
 			);
 		}
 
-		awaitFinalDemoStates(alpha.repoPath());
+		awaitFinalDemoStates(alpha.repoPath(), scenario);
 
 		return new DemoStartResponse(
 				"RUNNING",
@@ -314,6 +326,72 @@ public class DemoSimulatorService {
 		}, false);
 	}
 
+	private void runPolicyScenario(
+			AgentRecord alpha,
+			AgentRecord beta,
+			AgentRecord gamma,
+			CountDownLatch alphaReady,
+			CountDownLatch gammaDone,
+			CountDownLatch betaFrozen,
+			AtomicReference<Throwable> failure
+	) {
+		agentRunnerService.submitAgentTask(ALPHA_ID, ctx -> {
+			try {
+				ctx.log("Attempting edit to protected .env file");
+				Path envFile = Path.of(alpha.worktreePath()).resolve(".env");
+				Files.writeString(envFile, "APP_ENV=production\nPORT=9090\n");
+				worktreeWatcherService.triggerScan();
+				ctx.log("Protected path violation triggered for agent-alpha");
+			} catch (Throwable t) {
+				failure.compareAndSet(null, t);
+				throw t;
+			} finally {
+				alphaReady.countDown();
+			}
+
+			ctx.checkpoint();
+			ctx.log("agent-alpha resumed after policy resolution");
+		}, false);
+
+		agentRunnerService.submitAgentTask(GAMMA_ID, ctx -> {
+			try {
+				ctx.log("Editing PaymentService.java lines 12-20 within policy budget");
+				Path paymentFile = Path.of(gamma.worktreePath()).resolve("PaymentService.java");
+				writeLinesEdit(paymentFile, 12, 20, "// [agent-gamma] added idempotency header check");
+				worktreeWatcherService.triggerScan();
+				ctx.log("PaymentService.java changes verified cleanly against arbiter.yml");
+			} catch (Throwable t) {
+				failure.compareAndSet(null, t);
+				throw t;
+			} finally {
+				gammaDone.countDown();
+			}
+		}, true);
+
+		agentRunnerService.submitAgentTask(BETA_ID, ctx -> {
+			try {
+				ctx.log("Adding outbound client helper into AuthService.java");
+				Path authFile = Path.of(beta.worktreePath()).resolve("AuthService.java");
+				String syntheticAwsKey = "AKIA" + "9X7M4K2P8Q5R3T6W";
+				String updated = Files.readString(authFile).replace(
+						"    public int activeSessionCount() {",
+						"    private static final String DEMO_KEY = \"" + syntheticAwsKey + "\";\n\n    public int activeSessionCount() {"
+				);
+				Files.writeString(authFile, updated);
+				worktreeWatcherService.triggerScan();
+				ctx.log("Secret firewall scan completed for agent-beta");
+			} catch (Throwable t) {
+				failure.compareAndSet(null, t);
+				throw t;
+			} finally {
+				betaFrozen.countDown();
+			}
+
+			ctx.checkpoint();
+			ctx.log("agent-beta resumed after secret remediation");
+		}, false);
+	}
+
 	public synchronized DemoResetResponse resetDemo() {
 		String normSandbox = Files.exists(sandboxDir)
 				? LeaseRegistry.normalizeRepoPath(sandboxDir.toString())
@@ -338,6 +416,12 @@ public class DemoSimulatorService {
 				ALPHA_ID, BETA_ID, GAMMA_ID
 		);
 		leaseRegistry.clearResolvedSuppressions(normSandbox, DEMO_AGENT_IDS);
+		policyViolationRegistry.purgeRepo(normSandbox);
+		editLoopBreaker.purgeRepo(normSandbox);
+		for (String agentId : DEMO_AGENT_IDS) {
+			policyViolationRegistry.purgeAgent(agentId);
+			editLoopBreaker.purgeAgent(agentId);
+		}
 
 		deleteDirectoryQuietly(sandboxDir);
 
@@ -376,14 +460,30 @@ public class DemoSimulatorService {
 		}
 	}
 
-	private void awaitFinalDemoStates(String repoPath) {
+	private void awaitFinalDemoStates(String repoPath, String scenario) {
 		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
 		while (System.nanoTime() < deadline) {
 			AgentRecord gamma = gitWorktreeService.getAgent(GAMMA_ID);
 			AgentRecord beta = gitWorktreeService.getAgent(BETA_ID);
-			boolean hasConflict = !leaseRegistry.listConflicts("OPEN").isEmpty();
-			if ("COMPLETED".equals(gamma.status()) && "FROZEN".equals(beta.status()) && hasConflict) {
-				return;
+			if ("policy".equals(scenario)) {
+				AgentRecord alpha = gitWorktreeService.getAgent(ALPHA_ID);
+				List<PolicyViolationRecord> openViolations = policyViolationRegistry.listViolations("OPEN", null, null);
+				boolean hasProtected = openViolations.stream()
+						.anyMatch(v -> ALPHA_ID.equals(v.agentId()) && v.ruleType() == PolicyRuleType.PROTECTED_PATH);
+				boolean hasSecret = openViolations.stream()
+						.anyMatch(v -> BETA_ID.equals(v.agentId()) && v.ruleType() == PolicyRuleType.SECRET_DETECTED);
+				if ("COMPLETED".equals(gamma.status())
+						&& "FROZEN".equals(alpha.status())
+						&& "FROZEN".equals(beta.status())
+						&& hasProtected
+						&& hasSecret) {
+					return;
+				}
+			} else {
+				boolean hasConflict = !leaseRegistry.listConflicts("OPEN").isEmpty();
+				if ("COMPLETED".equals(gamma.status()) && "FROZEN".equals(beta.status()) && hasConflict) {
+					return;
+				}
 			}
 			try {
 				Thread.sleep(20);
@@ -394,7 +494,7 @@ public class DemoSimulatorService {
 		}
 	}
 
-	private void initializeSandboxRepo() {
+	private void initializeSandboxRepo(boolean includePolicyConfig) {
 		deleteDirectoryQuietly(sandboxDir);
 		try {
 			Files.createDirectories(sandboxDir);
@@ -405,6 +505,10 @@ public class DemoSimulatorService {
 			Files.writeString(sandboxDir.resolve("AuthService.java"), authServiceSource());
 			Files.writeString(sandboxDir.resolve("PaymentService.java"), paymentServiceSource());
 			Files.writeString(sandboxDir.resolve("OrderController.java"), orderControllerSource());
+			if (includePolicyConfig) {
+				Files.writeString(sandboxDir.resolve(".env"), "APP_ENV=development\nPORT=8080\n");
+				Files.writeString(sandboxDir.resolve("arbiter.yml"), demoPolicyYaml());
+			}
 
 			runSandboxGit("add", ".");
 			runSandboxGit("commit", "-m", "chore: seed demo sandbox services");
@@ -415,6 +519,29 @@ public class DemoSimulatorService {
 					ex
 			);
 		}
+	}
+
+	private static String demoPolicyYaml() {
+		return """
+				protectedPaths:
+				  - .env
+				  - .env.*
+				  - pom.xml
+				protectedPathAction: FREEZE
+				maxFilesPerAgent: 25
+				maxChangedLinesPerAgent: 800
+				maxChangedLinesPerFile: 400
+				diffBudgetAction: FREEZE
+				secretFirewallEnabled: true
+				minEntropyThreshold: 4.2
+				minSecretTokenLength: 20
+				secretAction: FREEZE
+				loopBreakerEnabled: true
+				loopWindowSeconds: 120
+				maxOscillations: 2
+				maxRapidEditsSameFile: 8
+				loopAction: FREEZE
+				""";
 	}
 
 	private void runSandboxGit(String... args) {

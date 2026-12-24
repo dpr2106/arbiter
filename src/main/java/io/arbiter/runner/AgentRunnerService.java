@@ -4,6 +4,9 @@ import io.arbiter.events.ArbiterEventType;
 import io.arbiter.events.EventBus;
 import io.arbiter.lease.CollisionDetectedEvent;
 import io.arbiter.lease.ConflictRecord;
+import io.arbiter.policy.PolicyEnforcementService;
+import io.arbiter.policy.PolicyViolationDetectedEvent;
+import io.arbiter.policy.PolicyViolationRecord;
 import io.arbiter.runner.LogRingBuffer.LogEntry;
 import io.arbiter.worktree.AgentDeletingEvent;
 import io.arbiter.worktree.AgentRecord;
@@ -17,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -323,6 +327,65 @@ public class AgentRunnerService {
 				latencyMs,
 				frozenMeta
 		);
+	}
+
+	@EventListener
+	public void onPolicyViolationDetected(PolicyViolationDetectedEvent event) {
+		PolicyViolationRecord violation = event.violation();
+		if (violation == null) {
+			return;
+		}
+		AgentRecord beforeFreeze = gitWorktreeService.getAgent(violation.agentId());
+		boolean wasAlreadyFrozen = "FROZEN".equals(beforeFreeze.status());
+
+		freezeAgentStateOnly(
+				violation.agentId(),
+				"Auto-frozen on policy " + violation.ruleType().name() + " violation: " + violation.detail(),
+				null
+		);
+
+		long latencyMs = event.scanStartNanos() > 0
+				? Math.max(0L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - event.scanStartNanos()))
+				: Math.max(0L, event.latencyMs());
+
+		Map<String, Object> detectedMeta = PolicyEnforcementService.redactedEventMetadata(violation);
+		if (event.rollbackSnapshotId() != null && !event.rollbackSnapshotId().isBlank()) {
+			detectedMeta.put("rollbackSnapshotId", event.rollbackSnapshotId());
+		}
+
+		eventBus.emit(
+				ArbiterEventType.POLICY_VIOLATION_DETECTED,
+				violation.agentId(),
+				null,
+				violation.repoPath(),
+				violation.filePath(),
+				"Policy " + violation.action().name() + " (" + violation.ruleType().name() + "): " + violation.detail(),
+				latencyMs,
+				detectedMeta
+		);
+
+		if (!wasAlreadyFrozen) {
+			Map<String, Object> frozenMeta = new LinkedHashMap<>();
+			frozenMeta.put("reason", "policy_" + violation.action().name().toLowerCase(Locale.ROOT)
+					+ ":" + violation.ruleType().name());
+			frozenMeta.put("violationId", violation.violationId());
+			frozenMeta.put("ruleType", violation.ruleType().name());
+			frozenMeta.put("action", violation.action().name());
+			if (event.rollbackSnapshotId() != null && !event.rollbackSnapshotId().isBlank()) {
+				frozenMeta.put("rollbackSnapshotId", event.rollbackSnapshotId());
+			}
+
+			eventBus.emit(
+					ArbiterEventType.AGENT_FROZEN,
+					violation.agentId(),
+					null,
+					violation.repoPath(),
+					violation.filePath(),
+					"Auto-froze agent " + violation.agentId() + " on " + violation.ruleType().name() + " violation",
+					latencyMs,
+					frozenMeta
+			);
+		}
 	}
 
 	@EventListener

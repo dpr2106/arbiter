@@ -2,6 +2,7 @@ package io.arbiter.lease;
 
 import io.arbiter.lease.DiffHunkParser.ParsedFileChange;
 import io.arbiter.lease.LeaseRegistry.SyncResult;
+import io.arbiter.policy.PolicyEnforcementService;
 import io.arbiter.semantic.SemanticCollision;
 import io.arbiter.semantic.SemanticConflictAnalyzer;
 import io.arbiter.worktree.AgentDeletedEvent;
@@ -27,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
@@ -49,6 +51,7 @@ public class WorktreeWatcherService implements ApplicationRunner {
 	private final GitWorktreeService gitWorktreeService;
 	private final LeaseRegistry leaseRegistry;
 	private final SemanticConflictAnalyzer semanticConflictAnalyzer;
+	private final PolicyEnforcementService policyEnforcementService;
 	private final ApplicationEventPublisher eventPublisher;
 	private final long pollIntervalMs;
 	private final boolean enabled;
@@ -58,10 +61,12 @@ public class WorktreeWatcherService implements ApplicationRunner {
 	private final ReentrantLock activePollLock = new ReentrantLock();
 	private volatile ScheduledExecutorService scheduler;
 
+	@Autowired
 	public WorktreeWatcherService(
 			GitWorktreeService gitWorktreeService,
 			LeaseRegistry leaseRegistry,
 			SemanticConflictAnalyzer semanticConflictAnalyzer,
+			PolicyEnforcementService policyEnforcementService,
 			ApplicationEventPublisher eventPublisher,
 			@Value("${arbiter.watcher.poll-interval-ms:2000}") long pollIntervalMs,
 			@Value("${arbiter.watcher.enabled:true}") boolean enabled
@@ -69,9 +74,29 @@ public class WorktreeWatcherService implements ApplicationRunner {
 		this.gitWorktreeService = gitWorktreeService;
 		this.leaseRegistry = leaseRegistry;
 		this.semanticConflictAnalyzer = semanticConflictAnalyzer;
+		this.policyEnforcementService = policyEnforcementService;
 		this.eventPublisher = eventPublisher;
 		this.pollIntervalMs = Math.max(50L, pollIntervalMs);
 		this.enabled = enabled;
+	}
+
+	public WorktreeWatcherService(
+			GitWorktreeService gitWorktreeService,
+			LeaseRegistry leaseRegistry,
+			SemanticConflictAnalyzer semanticConflictAnalyzer,
+			ApplicationEventPublisher eventPublisher,
+			long pollIntervalMs,
+			boolean enabled
+	) {
+		this(
+				gitWorktreeService,
+				leaseRegistry,
+				semanticConflictAnalyzer,
+				null,
+				eventPublisher,
+				pollIntervalMs,
+				enabled
+		);
 	}
 
 	@Override
@@ -245,6 +270,26 @@ public class WorktreeWatcherService implements ApplicationRunner {
 		}
 
 		List<ParsedFileChange> changes = DiffHunkParser.parse(diffResult.output(), statusResult.output());
+		boolean rolledBackByPolicy = false;
+		if (policyEnforcementService != null) {
+			rolledBackByPolicy = policyEnforcementService.evaluateAndEnforce(agent, changes, scanStartNanos);
+		}
+
+		if (rolledBackByPolicy) {
+			GitResult postDiff = gitWorktreeService.runGitCommand(worktreePath, List.of("diff", "-U0", "HEAD"));
+			GitResult postStatus = gitWorktreeService.runGitCommand(worktreePath, List.of("status", "--porcelain", "-uall"));
+			if (postDiff.exitCode() == 0 && postStatus.exitCode() == 0) {
+				stateToken = computeStateToken(agent, postDiff.output(), postStatus.output());
+				changes = DiffHunkParser.parse(postDiff.output(), postStatus.output());
+			}
+		}
+
+		AgentRecord currentAgentState = gitWorktreeService.getAgent(agent.agentId());
+		if (!"ACTIVE".equals(currentAgentState.status())) {
+			lastHashByAgent.put(agent.agentId(), stateToken);
+			return;
+		}
+
 		SyncResult syncResult = leaseRegistry.syncAgentWatchedChanges(agent.agentId(), agent.repoPath(), changes);
 
 		List<ConflictRecord> allNewConflicts = new ArrayList<>(syncResult.newlyDetectedConflicts());
