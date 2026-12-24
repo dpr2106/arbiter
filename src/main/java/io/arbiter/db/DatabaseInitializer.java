@@ -114,6 +114,45 @@ public class DatabaseInitializer implements ApplicationRunner {
 		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_symbol_leases_repo_file ON symbol_leases(repo_path, file_path)");
 
 		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS signature_changes (
+					signature_change_id TEXT PRIMARY KEY,
+					agent_id TEXT NOT NULL,
+					repo_path TEXT NOT NULL,
+					file_path TEXT NOT NULL,
+					symbol_name TEXT NOT NULL,
+					qualified_name TEXT NOT NULL,
+					previous_signature TEXT NOT NULL,
+					current_signature TEXT,
+					previous_param_count INTEGER NOT NULL,
+					current_param_count INTEGER NOT NULL,
+					change_kind TEXT NOT NULL,
+					start_line INTEGER NOT NULL,
+					end_line INTEGER NOT NULL,
+					diff_snippet TEXT,
+					FOREIGN KEY (agent_id) REFERENCES agents(agent_id) ON DELETE CASCADE
+				)
+				""");
+
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_sig_changes_repo_agent ON signature_changes(repo_path, agent_id)");
+
+		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS dependency_edges (
+					edge_id TEXT PRIMARY KEY,
+					repo_path TEXT NOT NULL,
+					caller_agent_id TEXT NOT NULL,
+					caller_file_path TEXT NOT NULL,
+					callee_file_path TEXT,
+					symbol_name TEXT NOT NULL,
+					arg_count INTEGER NOT NULL,
+					line_number INTEGER NOT NULL,
+					diff_snippet TEXT,
+					FOREIGN KEY (caller_agent_id) REFERENCES agents(agent_id) ON DELETE CASCADE
+				)
+				""");
+
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_dep_edges_repo_agent ON dependency_edges(repo_path, caller_agent_id)");
+
+		jdbcTemplate.execute("""
 				CREATE TABLE IF NOT EXISTS events (
 					event_id TEXT PRIMARY KEY,
 					seq INTEGER NOT NULL,

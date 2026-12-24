@@ -75,6 +75,23 @@ class ArbiterApplicationTests {
 				"signature", "param_count", "start_line", "end_line", "updated_at"
 		);
 
+		List<String> sigChangeCols = jdbcTemplate.queryForList("PRAGMA table_info(signature_changes);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(sigChangeCols).containsExactly(
+				"signature_change_id", "agent_id", "repo_path", "file_path", "symbol_name", "qualified_name",
+				"previous_signature", "current_signature", "previous_param_count", "current_param_count",
+				"change_kind", "start_line", "end_line", "diff_snippet"
+		);
+
+		List<String> depEdgeCols = jdbcTemplate.queryForList("PRAGMA table_info(dependency_edges);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(depEdgeCols).containsExactly(
+				"edge_id", "repo_path", "caller_agent_id", "caller_file_path", "callee_file_path",
+				"symbol_name", "arg_count", "line_number", "diff_snippet"
+		);
+
 		List<String> eventCols = jdbcTemplate.queryForList("PRAGMA table_info(events);").stream()
 				.map(row -> String.valueOf(row.get("name")))
 				.toList();

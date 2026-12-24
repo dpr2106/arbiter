@@ -869,8 +869,9 @@ public class LeaseRegistry implements ApplicationRunner {
 						+ "WHERE repo_path = ? AND " + fileCondition + "\n"
 						+ "  AND COALESCE(symbol_name, '') = COALESCE(?, '')\n"
 						+ "  AND conflict_type = ?\n"
-						+ "  AND owner_agent_id = ? AND colliding_agent_id = ?\n"
-						+ "  AND owner_range = ? AND colliding_range = ? AND status = 'OPEN'\n",
+						+ "  AND status = 'OPEN'\n"
+						+ "  AND ((owner_agent_id = ? AND colliding_agent_id = ? AND owner_range = ? AND colliding_range = ?)\n"
+						+ "       OR (owner_agent_id = ? AND colliding_agent_id = ?))\n",
 				Integer.class,
 				repoPath,
 				filePath,
@@ -880,7 +881,9 @@ public class LeaseRegistry implements ApplicationRunner {
 				ownerAgentId,
 				collidingAgentId,
 				ownerRange,
-				collidingRange
+				collidingRange,
+				collidingAgentId,
+				ownerAgentId
 		);
 		if (existingOpen != null && existingOpen > 0) {
 			return null;
