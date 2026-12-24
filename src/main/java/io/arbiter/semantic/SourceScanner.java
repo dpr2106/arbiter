@@ -79,20 +79,32 @@ public final class SourceScanner {
 	}
 
 	public static ScannedSource scan(String rawContent) {
-		return scan(rawContent, true, true);
+		return scan(rawContent, true, true, false);
 	}
 
 	public static ScannedSource scan(String rawContent, Language language) {
 		if (language == Language.PYTHON) {
-			return scan(rawContent, false, true);
+			return scan(rawContent, false, true, false);
+		}
+		if (language == Language.TYPESCRIPT || language == Language.JAVASCRIPT) {
+			return scan(rawContent, true, false, true);
 		}
 		if (language == null) {
-			return scan(rawContent, true, true);
+			return scan(rawContent, true, true, false);
 		}
-		return scan(rawContent, true, false);
+		return scan(rawContent, true, false, false);
 	}
 
 	public static ScannedSource scan(String rawContent, boolean slashComments, boolean hashComments) {
+		return scan(rawContent, slashComments, hashComments, false);
+	}
+
+	public static ScannedSource scan(
+			String rawContent,
+			boolean slashComments,
+			boolean hashComments,
+			boolean regexLiterals
+	) {
 		String normalized = normalizeNewlines(rawContent == null ? "" : rawContent);
 		int len = normalized.length();
 		char[] out = new char[len];
@@ -124,6 +136,11 @@ public final class SourceScanner {
 
 			if (hashComments && c == '#') {
 				i = consumeLineComment(normalized, out, i);
+				continue;
+			}
+
+			if (regexLiterals && c == '/' && isRegexLiteralStart(out, i)) {
+				i = consumeRegexLiteral(normalized, out, i, lineStartList);
 				continue;
 			}
 
@@ -400,6 +417,92 @@ public final class SourceScanner {
 			if (c == quote) {
 				out[i] = quote;
 				return i + 1;
+			}
+			out[i] = ' ';
+			i++;
+		}
+		return len;
+	}
+
+	private static boolean isRegexLiteralStart(char[] out, int slashIndex) {
+		int j = slashIndex - 1;
+		while (j >= 0 && Character.isWhitespace(out[j])) {
+			j--;
+		}
+		if (j < 0) {
+			return true;
+		}
+		char prev = out[j];
+		if ((prev == '+' || prev == '-') && j > 0 && out[j - 1] == prev) {
+			return false;
+		}
+		if ("=([{:;,!&|?+-*%^~<>".indexOf(prev) >= 0) {
+			return true;
+		}
+		if (Character.isJavaIdentifierPart(prev)) {
+			int end = j + 1;
+			while (j >= 0 && Character.isJavaIdentifierPart(out[j])) {
+				j--;
+			}
+			String word = new String(out, j + 1, end - (j + 1));
+			return "return".equals(word) || "throw".equals(word) || "case".equals(word)
+					|| "default".equals(word) || "yield".equals(word) || "await".equals(word)
+					|| "typeof".equals(word) || "void".equals(word) || "delete".equals(word)
+					|| "in".equals(word) || "instanceof".equals(word) || "of".equals(word)
+					|| "new".equals(word) || "else".equals(word) || "do".equals(word);
+		}
+		return false;
+	}
+
+	private static int consumeRegexLiteral(
+			String src,
+			char[] out,
+			int start,
+			List<Integer> lineStarts
+	) {
+		out[start] = '/';
+		int i = start + 1;
+		int len = src.length();
+		boolean inCharClass = false;
+		while (i < len) {
+			char c = src.charAt(i);
+			if (c == '\n') {
+				out[i] = '\n';
+				lineStarts.add(i + 1);
+				return i + 1;
+			}
+			if (c == '\\' && i + 1 < len) {
+				out[i] = ' ';
+				i++;
+				if (src.charAt(i) == '\n') {
+					out[i] = '\n';
+					lineStarts.add(i + 1);
+					return i + 1;
+				}
+				out[i] = ' ';
+				i++;
+				continue;
+			}
+			if (c == '[') {
+				inCharClass = true;
+				out[i] = ' ';
+				i++;
+				continue;
+			}
+			if (c == ']' && inCharClass) {
+				inCharClass = false;
+				out[i] = ' ';
+				i++;
+				continue;
+			}
+			if (c == '/' && !inCharClass) {
+				out[i] = '/';
+				i++;
+				while (i < len && Character.isLetter(src.charAt(i))) {
+					out[i] = src.charAt(i);
+					i++;
+				}
+				return i;
 			}
 			out[i] = ' ';
 			i++;

@@ -64,11 +64,39 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 		Deque<TypeFrame> typeStack = new ArrayDeque<>();
 
 		int braceDepth = 0;
+		int parenDepth = 0;
+		int bracketDepth = 0;
 		int statementStart = 0;
 		int i = 0;
 
 		while (i < len) {
 			char c = s.charAt(i);
+
+			if (c == '(') {
+				parenDepth++;
+				i++;
+				continue;
+			}
+			if (c == ')') {
+				if (parenDepth > 0) parenDepth--;
+				i++;
+				continue;
+			}
+			if (c == '[') {
+				bracketDepth++;
+				i++;
+				continue;
+			}
+			if (c == ']') {
+				if (bracketDepth > 0) bracketDepth--;
+				i++;
+				continue;
+			}
+
+			if (parenDepth > 0 || bracketDepth > 0) {
+				i++;
+				continue;
+			}
 
 			if (c == '@') {
 				i = skipDecorator(s, i);
@@ -381,13 +409,15 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 				continue;
 			}
 			if (c == '(' && !declarationParens.contains(i)) {
-				String callee = extractPrecedingIdentifier(s, i);
-				if (callee != null && !EXCLUDED_KEYWORDS.contains(callee) && !isPrecededByNew(s, i, callee)) {
+				int calleeNameEnd = skipPrecedingGenericArgsEnd(s, i);
+				String callee = extractPrecedingIdentifierBeforeOffset(s, calleeNameEnd);
+				if (callee != null && !EXCLUDED_KEYWORDS.contains(callee)
+						&& !isPrecededByNewAtOffset(s, calleeNameEnd, callee)) {
 					int closeParen = scanned.findMatchingParen(i);
 					if (closeParen > i && closeParen <= limit) {
 						int argCount = scanned.countArguments(i);
 						if (argCount >= 0) {
-							String receiver = extractReceiver(s, i, callee);
+							String receiver = extractReceiverBeforeOffset(s, calleeNameEnd, callee);
 							out.add(new CallSite(callee, receiver, argCount, scanned.lineAt(i)));
 						}
 					}
@@ -532,8 +562,29 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 		return text.substring(start, end);
 	}
 
-	private static String extractPrecedingIdentifier(String s, int openParenIndex) {
+	private static int skipPrecedingGenericArgsEnd(String s, int openParenIndex) {
 		int i = openParenIndex - 1;
+		while (i >= 0 && Character.isWhitespace(s.charAt(i))) i--;
+		if (i >= 0 && s.charAt(i) == '>') {
+			int depth = 0;
+			for (int k = i; k >= 0; k--) {
+				char c = s.charAt(k);
+				if (c == '>') depth++;
+				else if (c == '<') {
+					depth--;
+					if (depth == 0) {
+						return k;
+					}
+				} else if (c == ';' || c == '{' || c == '}' || c == '\n') {
+					return openParenIndex;
+				}
+			}
+		}
+		return openParenIndex;
+	}
+
+	private static String extractPrecedingIdentifierBeforeOffset(String s, int endExclusive) {
+		int i = endExclusive - 1;
 		while (i >= 0 && Character.isWhitespace(s.charAt(i))) i--;
 		int end = i + 1;
 		while (i >= 0 && Character.isJavaIdentifierPart(s.charAt(i))) i--;
@@ -542,8 +593,8 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 		return s.substring(start, end);
 	}
 
-	private static boolean isPrecededByNew(String s, int openParenIndex, String callee) {
-		int calleeStart = s.lastIndexOf(callee, openParenIndex);
+	private static boolean isPrecededByNewAtOffset(String s, int endExclusive, String callee) {
+		int calleeStart = s.lastIndexOf(callee, endExclusive);
 		if (calleeStart < 0) return false;
 		int i = calleeStart - 1;
 		while (i >= 0 && Character.isWhitespace(s.charAt(i))) i--;
@@ -553,8 +604,8 @@ public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 		return "new".equals(s.substring(i + 1, end));
 	}
 
-	private static String extractReceiver(String s, int openParenIndex, String callee) {
-		int i = openParenIndex - 1;
+	private static String extractReceiverBeforeOffset(String s, int endExclusive, String callee) {
+		int i = endExclusive - 1;
 		while (i >= 0 && Character.isWhitespace(s.charAt(i))) i--;
 		int calleeStart = i - callee.length() + 1;
 		int dotIdx = calleeStart - 1;
