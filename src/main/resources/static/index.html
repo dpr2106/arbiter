@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Arbiter Control Room</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/css/arbiter.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <rect width="32" height="32" rx="6" fill="#171D2A" stroke="#222B3A" stroke-width="1.5"/>
+        <path d="M9 24V12.5C9 10.6 10.6 9 12.5 9H16" stroke="#3B82F6" stroke-width="2" stroke-linecap="round"/>
+        <path d="M23 24V12.5C23 10.6 21.4 9 19.5 9H16" stroke="#10B981" stroke-width="2" stroke-linecap="round"/>
+        <path d="M16 7V25" stroke="#E6EDF3" stroke-width="2" stroke-linecap="round"/>
+        <circle cx="9" cy="24" r="2.2" fill="#3B82F6"/>
+        <circle cx="23" cy="24" r="2.2" fill="#10B981"/>
+        <circle cx="16" cy="8.5" r="2.4" fill="#E6EDF3"/>
+      </svg>
+      <span class="brand-title">ARBITER</span>
+      <span class="brand-subtitle">Multi-Agent Workspace &amp; Conflict Control Plane</span>
+    </div>
+
+    <div class="topbar-status">
+      <span id="pill-health" class="pill">
+        <span class="pill-dot"></span>
+        <span id="pill-health-text">Daemon: Checking...</span>
+      </span>
+      <span id="pill-sse" class="pill pill-warn">
+        <span class="pill-dot"></span>
+        <span id="pill-sse-text">SSE: CONNECTING</span>
+      </span>
+      <span id="pill-audit" class="pill">
+        <span class="pill-dot"></span>
+        <span id="pill-audit-text">Audit: Checking...</span>
+      </span>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btn-refresh" type="button" class="btn">Refresh</button>
+      <button id="btn-mcp-config" type="button" class="btn">MCP Config</button>
+      <button id="btn-export-report" type="button" class="btn btn-primary">Export Report</button>
+    </div>
+  </header>
+
+  <section class="control-bar" aria-label="One-Click Live Demo">
+    <div class="demo-bar">
+      <span class="demo-label">Live Demo</span>
+      <button type="button" class="btn btn-sm" data-demo-scenario="line">Line Conflict</button>
+      <button type="button" class="btn btn-sm" data-demo-scenario="semantic">Semantic Drift</button>
+      <button type="button" class="btn btn-sm" data-demo-scenario="policy">Policy &amp; Secret</button>
+      <button type="button" class="btn btn-sm btn-primary" data-demo-scenario="merge">Merge Bisection (4 Agents)</button>
+      <button id="btn-demo-reset" type="button" class="btn btn-sm btn-danger">Reset Demo</button>
+    </div>
+    <div id="demo-status-label" class="mono" style="font-size: 11px; color: var(--text-secondary);"></div>
+  </section>
+
+  <nav class="nav-tabs" aria-label="Control Room Views">
+    <button type="button" class="nav-tab active" data-tab="overview">Overview</button>
+    <button type="button" class="nav-tab" data-tab="safety">Conflicts &amp; Policy</button>
+    <button type="button" class="nav-tab" data-tab="merge">Merge Queue &amp; Bisection</button>
+    <button type="button" class="nav-tab" data-tab="audit">Audit &amp; Scorecards</button>
+  </nav>
+
+  <main class="workspace">
+    <section id="kpi-strip" class="kpi-strip" aria-label="Key Telemetry Metrics"></section>
+
+    <section id="view-overview" class="view-section"></section>
+    <section id="view-safety" class="view-section hidden"></section>
+    <section id="view-merge" class="view-section hidden"></section>
+    <section id="view-audit" class="view-section hidden"></section>
+  </main>
+
+  <div id="modal-root" class="hidden"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
