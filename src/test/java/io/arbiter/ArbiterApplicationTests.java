@@ -130,6 +130,24 @@ class ArbiterApplicationTests {
 		assertThat(editHistoryCols).containsExactly(
 				"entry_id", "agent_id", "repo_path", "file_path", "content_hash", "diff_lines", "recorded_at"
 		);
+
+		List<String> mergeQueueCols = jdbcTemplate.queryForList("PRAGMA table_info(merge_queue_entries);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(mergeQueueCols).containsExactly(
+				"entry_id", "repo_key", "repo_path", "agent_id", "branch_name", "base_branch",
+				"status", "position", "blame_reason", "interacting_agent_id", "error_tail",
+				"enqueued_at", "updated_at"
+		);
+
+		List<String> mergeRunsCols = jdbcTemplate.queryForList("PRAGMA table_info(merge_runs);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(mergeRunsCols).containsExactly(
+				"run_id", "repo_key", "base_branch", "started_at", "finished_at", "verify_command",
+				"pre_merge_snapshot_ref", "merged_agent_ids_json", "blamed_agent_ids_json",
+				"bisect_steps_json", "summary"
+		);
 	}
 
 	@Test

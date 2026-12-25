@@ -223,6 +223,45 @@ public class DatabaseInitializer implements ApplicationRunner {
 				""");
 
 		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_agent_edit_history_lookup ON agent_edit_history(agent_id, file_path, recorded_at)");
+
+		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS merge_queue_entries (
+					entry_id TEXT PRIMARY KEY,
+					repo_key TEXT NOT NULL,
+					repo_path TEXT NOT NULL,
+					agent_id TEXT NOT NULL,
+					branch_name TEXT NOT NULL,
+					base_branch TEXT NOT NULL,
+					status TEXT NOT NULL,
+					position INTEGER NOT NULL,
+					blame_reason TEXT,
+					interacting_agent_id TEXT,
+					error_tail TEXT,
+					enqueued_at TEXT NOT NULL,
+					updated_at TEXT NOT NULL
+				)
+				""");
+
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_merge_queue_repo_status ON merge_queue_entries(repo_key, status, position)");
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_merge_queue_branch ON merge_queue_entries(repo_key, branch_name, status)");
+
+		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS merge_runs (
+					run_id TEXT PRIMARY KEY,
+					repo_key TEXT NOT NULL,
+					base_branch TEXT NOT NULL,
+					started_at TEXT NOT NULL,
+					finished_at TEXT NOT NULL,
+					verify_command TEXT NOT NULL,
+					pre_merge_snapshot_ref TEXT,
+					merged_agent_ids_json TEXT NOT NULL,
+					blamed_agent_ids_json TEXT NOT NULL,
+					bisect_steps_json TEXT NOT NULL,
+					summary TEXT NOT NULL
+				)
+				""");
+
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_merge_runs_repo ON merge_runs(repo_key, started_at DESC)");
 	}
 
 	private void migrateConflictsColumns() {

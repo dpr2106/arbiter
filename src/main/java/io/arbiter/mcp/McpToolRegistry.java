@@ -5,6 +5,9 @@ import io.arbiter.lease.DiffHunkParser.LineRange;
 import io.arbiter.lease.DiffHunkParser.ParsedFileChange;
 import io.arbiter.lease.LeaseRegistry;
 import io.arbiter.lease.WorktreeWatcherService;
+import io.arbiter.merge.MergeQueueEntry;
+import io.arbiter.merge.MergeRunRecord;
+import io.arbiter.merge.SpeculativeMergeQueueService;
 import io.arbiter.policy.ArbiterPolicyConfig;
 import io.arbiter.policy.ArbiterPolicyLoader;
 import io.arbiter.policy.PathAndBudgetPolicyEvaluator;
@@ -64,6 +67,7 @@ public class McpToolRegistry implements McpToolProvider {
 	private final PolicyViolationRegistry violationRegistry;
 	private final SnapshotService snapshotService;
 	private final WorktreeWatcherService worktreeWatcherService;
+	private final SpeculativeMergeQueueService mergeQueueService;
 	private final ObjectMapper objectMapper;
 
 	private final List<McpToolDefinition> toolDefinitions;
@@ -79,6 +83,7 @@ public class McpToolRegistry implements McpToolProvider {
 			PolicyViolationRegistry violationRegistry,
 			SnapshotService snapshotService,
 			WorktreeWatcherService worktreeWatcherService,
+			SpeculativeMergeQueueService mergeQueueService,
 			ObjectMapper objectMapper
 	) {
 		this.gitWorktreeService = gitWorktreeService;
@@ -91,6 +96,7 @@ public class McpToolRegistry implements McpToolProvider {
 		this.violationRegistry = violationRegistry;
 		this.snapshotService = snapshotService;
 		this.worktreeWatcherService = worktreeWatcherService;
+		this.mergeQueueService = mergeQueueService;
 		this.objectMapper = objectMapper;
 		this.toolDefinitions = buildDefinitions();
 	}
@@ -110,6 +116,8 @@ public class McpToolRegistry implements McpToolProvider {
 			case "arbiter_get_symbol_impact" -> handleGetSymbolImpact(args);
 			case "arbiter_create_snapshot" -> handleCreateSnapshot(args);
 			case "arbiter_scan_now" -> handleScanNow();
+			case "arbiter_enqueue_merge" -> handleEnqueueMerge(args);
+			case "arbiter_merge_queue_status" -> handleMergeQueueStatus(args);
 			default -> throw new McpProtocolException(
 					JsonRpcError.INVALID_PARAMS,
 					"Unknown MCP tool: " + name
@@ -276,6 +284,33 @@ public class McpToolRegistry implements McpToolProvider {
 		result.put("openConflictsCount", leaseRegistry.listConflicts("OPEN").size());
 		result.put("openViolationsCount", violationRegistry.listViolations("OPEN", null, null).size());
 		result.put("activeLeasesCount", leaseRegistry.listLeases().size());
+		return result;
+	}
+
+	private Object handleEnqueueMerge(Map<String, Object> args) {
+		String repoPath = requiredString(args, "repoPath");
+		String agentId = requiredString(args, "agentId");
+		String branchName = requiredString(args, "branchName");
+		String baseBranch = optionalString(args, "baseBranch");
+
+		MergeQueueEntry entry = mergeQueueService.enqueue(repoPath, agentId, branchName, baseBranch);
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("enqueued", true);
+		result.put("entry", entry);
+		return result;
+	}
+
+	private Object handleMergeQueueStatus(Map<String, Object> args) {
+		String repoPath = optionalString(args, "repoPath");
+		String baseBranch = optionalString(args, "baseBranch");
+
+		List<MergeQueueEntry> entries = mergeQueueService.listEntries(repoPath, baseBranch, null);
+		List<MergeRunRecord> recentRuns = mergeQueueService.listRuns(repoPath, 5);
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("entries", entries);
+		result.put("entryCount", entries.size());
+		result.put("latestRun", recentRuns.isEmpty() ? null : recentRuns.getFirst());
+		result.put("recentRuns", recentRuns);
 		return result;
 	}
 
@@ -525,6 +560,30 @@ public class McpToolRegistry implements McpToolProvider {
 						"arbiter_scan_now",
 						"Triggers an immediate worktree scan and returns updated open conflict, violation, and lease counts.",
 						schema(Map.of(), List.of())
+				),
+				new McpToolDefinition(
+						"arbiter_enqueue_merge",
+						"Enqueues an agent branch into the speculative merge queue (enforcing clean policy & freeze gates).",
+						schema(
+								Map.of(
+										"repoPath", Map.of("type", "string", "description", "Target repository root path"),
+										"agentId", Map.of("type", "string", "description", "Agent identifier owning the branch"),
+										"branchName", Map.of("type", "string", "description", "Branch name to merge"),
+										"baseBranch", Map.of("type", "string", "description", "Optional target base branch (defaults to main)")
+								),
+								List.of("repoPath", "agentId", "branchName")
+						)
+				),
+				new McpToolDefinition(
+						"arbiter_merge_queue_status",
+						"Returns merge queue entries and the latest speculative merge run (including blameReason, interactingAgentId, and errorTail).",
+						schema(
+								Map.of(
+										"repoPath", Map.of("type", "string", "description", "Optional target repository root path"),
+										"baseBranch", Map.of("type", "string", "description", "Optional target base branch filter")
+								),
+								List.of()
+						)
 				)
 		);
 	}
