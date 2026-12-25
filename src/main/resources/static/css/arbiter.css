@@ -729,7 +729,22 @@ html, body {
   overflow-x: auto;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1280px) {
+  .kpi-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 960px) {
+  .topbar {
+    padding: 10px 14px;
+  }
+  .brand-subtitle {
+    display: none;
+  }
   .kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -739,4 +754,142 @@ html, body {
   .bisect-step {
     grid-template-columns: 1fr;
   }
+}
+
+@media (max-width: 640px) {
+  .kpi-strip {
+    grid-template-columns: 1fr;
+  }
+  .workspace {
+    padding: 12px 12px 32px;
+  }
+}
+
+/* Shortcut Legend Footer */
+.shortcut-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.shortcut-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.shortcut-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-primary);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+}
+
+.shortcut-hint-btn {
+  cursor: pointer;
+}
+
+.shortcut-hint-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+/* Bottom-Right Toast Stack */
+.toast-stack {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 380px;
+  width: calc(100vw - 36px);
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-left-width: 3px;
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.toast-success {
+  border-left-color: var(--accent-emerald);
+}
+
+.toast-info {
+  border-left-color: var(--accent-blue);
+}
+
+.toast-warn {
+  border-left-color: var(--accent-amber);
+}
+
+.toast-error {
+  border-left-color: var(--accent-crimson);
+}
+
+.toast-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background-color: var(--bg-elevated);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.toast-success .toast-badge {
+  color: var(--accent-emerald);
+}
+
+.toast-info .toast-badge {
+  color: var(--accent-blue);
+}
+
+.toast-warn .toast-badge {
+  color: var(--accent-amber);
+}
+
+.toast-error .toast-badge {
+  color: var(--accent-crimson);
+}
+
+.toast-msg {
+  flex: 1;
+  font-size: 12px;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.toast-close {
+  padding: 0 6px;
+  line-height: 1.3;
+  flex-shrink: 0;
 }

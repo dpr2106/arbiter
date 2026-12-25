@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { store } from '../store.js';
 import { badge, btn, clear, el, formatTime, renderTable } from '../dom.js';
+import { toast } from '../toast.js';
 
 let draftRepoPath = null;
 let draftBaseBranch = null;
@@ -21,8 +22,11 @@ function resolveDefaultRepo(state) {
 }
 
 async function handleRunQueue(repoPath, baseBranch) {
+  if (runningQueue) return;
   if (!repoPath || !repoPath.trim()) {
-    store.state.lastError = 'Repository path is required to run the merge queue.';
+    const msg = 'Repository path is required to run the merge queue.';
+    store.state.lastError = msg;
+    toast.warn(msg);
     store.notify();
     return;
   }
@@ -30,10 +34,19 @@ async function handleRunQueue(repoPath, baseBranch) {
   store.state.lastError = null;
   store.notify();
   try {
-    await api.runMergeQueue(repoPath.trim(), (baseBranch || 'main').trim());
+    const run = await api.runMergeQueue(repoPath.trim(), (baseBranch || 'main').trim());
     await store.refreshAll();
+    const blamedCount = (run && run.blamedAgentIds) ? run.blamedAgentIds.length : 0;
+    const mergedCount = (run && run.mergedAgentIds) ? run.mergedAgentIds.length : 0;
+    if (blamedCount > 0) {
+      toast.warn(`Merge run finished: ${mergedCount} merged, ${blamedCount} blamed culprit(s).`);
+    } else {
+      toast.success((run && run.summary) || `Merge queue run completed (${mergedCount} merged).`);
+    }
   } catch (err) {
-    store.state.lastError = err.message || 'Merge queue run failed';
+    const msg = err.message || 'Merge queue run failed';
+    store.state.lastError = msg;
+    toast.error(msg);
   } finally {
     runningQueue = false;
     store.notify();
@@ -45,8 +58,11 @@ async function handleCancelEntry(entryId) {
     store.state.lastError = null;
     await api.cancelMergeEntry(entryId);
     await store.refreshAll();
+    toast.info(`Cancelled merge queue entry ${entryId}.`);
   } catch (err) {
-    store.state.lastError = err.message || 'Failed to cancel queued entry';
+    const msg = err.message || 'Failed to cancel queued entry';
+    store.state.lastError = msg;
+    toast.error(msg);
     store.notify();
   }
 }

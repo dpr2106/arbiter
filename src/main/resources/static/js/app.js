@@ -1,11 +1,27 @@
 import { api } from './api.js';
 import { store } from './store.js';
 import { clear, el, truncateHash } from './dom.js';
+import { toast } from './toast.js';
 import { renderOverview } from './views/overview.js';
 import { renderSafety } from './views/safety.js';
 import { renderMergeQueue } from './views/mergeQueue.js';
 import { renderAudit } from './views/audit.js';
-import { openMcpModal, openReportModal } from './views/modals.js';
+import { closeModal, isModalOpen, openMcpModal, openReportModal } from './views/modals.js';
+
+const TAB_KEYS = {
+  '1': 'overview',
+  '2': 'safety',
+  '3': 'merge',
+  '4': 'audit'
+};
+
+function isEditableElement(target) {
+  if (!target || !(target instanceof Element)) {
+    return false;
+  }
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
 
 function updateTopBar(state) {
   const healthPill = document.getElementById('pill-health');
@@ -33,6 +49,13 @@ function updateTopBar(state) {
     auditText.textContent = valid
       ? `SHA-256 VALID (${state.auditVerify.verifiedEntries})`
       : `TAMPERED @ seq ${state.auditVerify.firstBrokenSeqId}`;
+  }
+
+  const refreshBtn = document.getElementById('btn-refresh');
+  if (refreshBtn) {
+    const busy = Boolean(state.refreshing);
+    refreshBtn.disabled = busy;
+    refreshBtn.textContent = busy ? 'Refreshing...' : 'Refresh';
   }
 }
 
@@ -66,7 +89,14 @@ function renderShellKpis(state) {
 function updateDemoBar(state) {
   const demoButtons = document.querySelectorAll('[data-demo-scenario]');
   demoButtons.forEach((b) => {
-    b.disabled = Boolean(state.demoBusy);
+    const busy = Boolean(state.demoBusy);
+    b.disabled = busy;
+    if (!b.dataset.baseLabel) {
+      b.dataset.baseLabel = b.textContent;
+    }
+    b.textContent = (busy && b.dataset.activeScenario === 'true')
+      ? 'Running...'
+      : b.dataset.baseLabel;
   });
   const resetBtn = document.getElementById('btn-demo-reset');
   if (resetBtn) {
@@ -83,6 +113,20 @@ function updateDemoBar(state) {
   }
 }
 
+async function manualRefresh() {
+  if (store.state.refreshing) return;
+  try {
+    await store.refreshAll();
+    toast.info('Control Room state refreshed.', 2500);
+  } catch (err) {
+    toast.error(err.message || 'Refresh failed');
+  }
+}
+
+function showShortcutHelp() {
+  toast.info('Shortcuts: [1-4] Switch Tabs | [r] Refresh | [Esc] Close Modal', 5000);
+}
+
 function wireNavigation() {
   document.querySelectorAll('.nav-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
@@ -90,27 +134,39 @@ function wireNavigation() {
     });
   });
 
-  document.getElementById('btn-refresh').addEventListener('click', () => store.refreshAll());
+  document.getElementById('btn-refresh').addEventListener('click', manualRefresh);
   document.getElementById('btn-mcp-config').addEventListener('click', () => openMcpModal());
   document.getElementById('btn-export-report').addEventListener('click', () => openReportModal());
 
+  const shortcutHintBtn = document.getElementById('btn-shortcuts-hint');
+  if (shortcutHintBtn) {
+    shortcutHintBtn.addEventListener('click', showShortcutHelp);
+  }
+
   document.querySelectorAll('[data-demo-scenario]').forEach((button) => {
     button.addEventListener('click', async () => {
+      if (store.state.demoBusy) return;
       const scenario = button.dataset.demoScenario;
       const statusLabel = document.getElementById('demo-status-label');
+      button.dataset.activeScenario = 'true';
       store.state.demoBusy = true;
       store.state.lastError = null;
       store.notify();
       try {
         const res = await api.demoStart(scenario);
+        const msg = (res && res.summary) ? res.summary : `Scenario "${scenario}" started.`;
         if (statusLabel) {
           statusLabel.style.color = 'var(--accent-emerald)';
-          statusLabel.textContent = (res && res.summary) ? res.summary : `Scenario "${scenario}" started.`;
+          statusLabel.textContent = msg;
         }
         await store.refreshAll();
+        toast.success(`Demo "${scenario}" ready.`);
       } catch (err) {
-        store.state.lastError = err.message || `Failed to run "${scenario}" scenario`;
+        const msg = err.message || `Failed to run "${scenario}" scenario`;
+        store.state.lastError = msg;
+        toast.error(msg);
       } finally {
+        delete button.dataset.activeScenario;
         store.state.demoBusy = false;
         store.notify();
       }
@@ -120,6 +176,7 @@ function wireNavigation() {
   const resetBtn = document.getElementById('btn-demo-reset');
   if (resetBtn) {
     resetBtn.addEventListener('click', async () => {
+      if (store.state.demoBusy) return;
       const statusLabel = document.getElementById('demo-status-label');
       store.state.demoBusy = true;
       store.state.lastError = null;
@@ -131,14 +188,48 @@ function wireNavigation() {
           statusLabel.textContent = 'Demo workspace reset.';
         }
         await store.refreshAll();
+        toast.info('Demo workspace reset.');
       } catch (err) {
-        store.state.lastError = err.message || 'Demo reset failed';
+        const msg = err.message || 'Demo reset failed';
+        store.state.lastError = msg;
+        toast.error(msg);
       } finally {
         store.state.demoBusy = false;
         store.notify();
       }
     });
   }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (isModalOpen()) {
+        e.preventDefault();
+        closeModal();
+      }
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey || e.altKey || isEditableElement(e.target) || isModalOpen()) {
+      return;
+    }
+
+    if (TAB_KEYS[e.key]) {
+      e.preventDefault();
+      store.setTab(TAB_KEYS[e.key]);
+      return;
+    }
+
+    if (e.key === 'r' || e.key === 'R') {
+      e.preventDefault();
+      manualRefresh();
+      return;
+    }
+
+    if (e.key === '?') {
+      e.preventDefault();
+      showShortcutHelp();
+    }
+  });
 }
 
 function render(state) {
@@ -170,5 +261,5 @@ function render(state) {
 
 wireNavigation();
 store.subscribe(render);
-store.refreshAll();
+store.refreshAll().catch(() => {});
 store.startSse();

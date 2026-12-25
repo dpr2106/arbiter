@@ -51,6 +51,7 @@ class EventStreamTest {
 						null,
 						Map.of("branch", "arbiter/sse-agent-1")
 				);
+				streamService.sendKeepalive();
 
 				String sseOutput = mvcResult.getResponse().getContentAsString();
 				assertThat(sseOutput).contains("event:connected");
@@ -58,6 +59,7 @@ class EventStreamTest {
 				assertThat(sseOutput).contains("event:arbiter-event");
 				assertThat(sseOutput).contains("sse-agent-1");
 				assertThat(sseOutput).contains("Created agent via SSE test");
+				assertThat(sseOutput).contains(":keepalive");
 			} finally {
 				streamService.stop();
 				assertThat(streamService.activeSubscriberCount()).isZero();

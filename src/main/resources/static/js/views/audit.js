@@ -1,5 +1,6 @@
 import { store } from '../store.js';
 import { badge, btn, clear, el, formatTime, renderTable, truncateHash } from '../dom.js';
+import { toast } from '../toast.js';
 
 const AUDIT_ACTIONS = [
   '',
@@ -24,12 +25,28 @@ function scoreToneClass(score) {
   return 'danger';
 }
 
+async function verifyAuditNow() {
+  try {
+    const verify = await store.refreshAuditOnly();
+    if (verify && verify.valid) {
+      toast.success(`Audit chain verified (${verify.verifiedEntries} entries valid).`);
+    } else if (verify) {
+      toast.error(`Tamper detected at seq #${verify.firstBrokenSeqId}: ${verify.failureReason || 'hash mismatch'}`);
+    }
+  } catch (err) {
+    toast.error(err.message || 'Audit verification failed');
+  }
+}
+
 function buildIntegrityBanner(state) {
   const verify = state.auditVerify;
+  const busy = Boolean(state.auditVerifying);
+  const label = busy ? 'Verifying...' : 'Verify Integrity';
+
   if (!verify) {
     return el('div', { className: 'banner' },
       el('span', { className: 'mono', text: 'Audit chain verification pending...' }),
-      btn('Verify Integrity', 'btn-sm', () => store.refreshAuditOnly())
+      btn(label, 'btn-sm', verifyAuditNow, busy)
     );
   }
 
@@ -43,7 +60,7 @@ function buildIntegrityBanner(state) {
       el('div', { className: 'mono', style: 'font-weight: 600;', text: statusText }),
       el('div', { className: 'stream-meta', text: `headHash: ${verify.headHash || 'GENESIS'}` })
     ),
-    btn('Verify Integrity', valid ? 'btn-sm btn-success' : 'btn-sm btn-danger', () => store.refreshAuditOnly())
+    btn(label, valid ? 'btn-sm btn-success' : 'btn-sm btn-danger', verifyAuditNow, busy)
   );
 }
 

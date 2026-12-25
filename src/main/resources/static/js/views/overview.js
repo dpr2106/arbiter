@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { store } from '../store.js';
 import { badge, btn, clear, el, formatTime, renderTable } from '../dom.js';
+import { toast } from '../toast.js';
 
 const EVENT_CATEGORIES = ['ALL', 'CONFLICT', 'POLICY', 'MERGE', 'AGENT'];
 
@@ -45,13 +46,18 @@ function scoreToneClass(score) {
   return 'danger';
 }
 
-async function runAgentAction(actionFn) {
+async function runAgentAction(actionFn, successToast, tone = 'success') {
   try {
     store.state.lastError = null;
     await actionFn();
     await store.refreshAll();
+    if (toast[tone]) {
+      toast[tone](successToast);
+    }
   } catch (err) {
-    store.state.lastError = err.message || 'Agent action failed';
+    const msg = err.message || 'Agent action failed';
+    store.state.lastError = msg;
+    toast.error(msg);
     store.notify();
   }
 }
@@ -68,17 +74,33 @@ function buildAgentsPanel(state) {
     const actions = el('div', { className: 'cell-actions' });
     if (agent.status === 'ACTIVE') {
       actions.appendChild(
-        btn('Freeze', 'btn-sm btn-warn', () => runAgentAction(() => api.freezeAgent(agent.agentId)))
+        btn('Freeze', 'btn-sm btn-warn', () => runAgentAction(
+          () => api.freezeAgent(agent.agentId),
+          `Agent ${agent.agentId} frozen.`,
+          'warn'
+        ))
       );
       actions.appendChild(
-        btn('Complete', 'btn-sm btn-success', () => runAgentAction(() => api.completeAgent(agent.agentId)))
+        btn('Complete', 'btn-sm btn-success', () => runAgentAction(
+          () => api.completeAgent(agent.agentId),
+          `Agent ${agent.agentId} completed.`,
+          'success'
+        ))
       );
     } else if (agent.status === 'FROZEN') {
       actions.appendChild(
-        btn('Resume', 'btn-sm btn-primary', () => runAgentAction(() => api.resumeAgent(agent.agentId)))
+        btn('Resume', 'btn-sm btn-primary', () => runAgentAction(
+          () => api.resumeAgent(agent.agentId),
+          `Agent ${agent.agentId} resumed.`,
+          'success'
+        ))
       );
       actions.appendChild(
-        btn('Complete', 'btn-sm btn-success', () => runAgentAction(() => api.completeAgent(agent.agentId)))
+        btn('Complete', 'btn-sm btn-success', () => runAgentAction(
+          () => api.completeAgent(agent.agentId),
+          `Agent ${agent.agentId} completed.`,
+          'success'
+        ))
       );
     } else {
       actions.appendChild(el('span', { className: 'mono', text: '-' }));

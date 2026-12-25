@@ -71,9 +71,21 @@
     <section id="view-safety" class="view-section hidden"></section>
     <section id="view-merge" class="view-section hidden"></section>
     <section id="view-audit" class="view-section hidden"></section>
+
+    <footer class="shortcut-footer" aria-label="Keyboard Shortcuts">
+      <div class="shortcut-legend">
+        <span class="shortcut-item"><kbd class="kbd">1</kbd>&ndash;<kbd class="kbd">4</kbd> Tabs</span>
+        <span class="shortcut-item"><kbd class="kbd">r</kbd> Refresh</span>
+        <span class="shortcut-item"><kbd class="kbd">Esc</kbd> Close Modal</span>
+      </div>
+      <button id="btn-shortcuts-hint" type="button" class="pill mono shortcut-hint-btn" title="Keyboard shortcuts">
+        <kbd class="kbd">?</kbd> Shortcuts
+      </button>
+    </footer>
   </main>
 
   <div id="modal-root" class="hidden"></div>
+  <div id="toast-root" class="toast-stack" aria-live="polite"></div>
 
   <script type="module" src="/js/app.js"></script>
 </body>

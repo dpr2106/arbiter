@@ -6,6 +6,9 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -17,9 +20,12 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @Service
 public class EventStreamService {
 
+	private static final long KEEPALIVE_INTERVAL_SECONDS = 25L;
+
 	private final EventBus eventBus;
 	private final CopyOnWriteArrayList<SseEmitter> emitters = new CopyOnWriteArrayList<>();
 	private volatile AutoCloseable subscription;
+	private volatile ScheduledExecutorService keepaliveScheduler;
 
 	public EventStreamService(EventBus eventBus) {
 		this.eventBus = eventBus;
@@ -28,10 +34,25 @@ public class EventStreamService {
 	@PostConstruct
 	public void start() {
 		this.subscription = eventBus.subscribe(this::broadcast);
+		ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(
+				Thread.ofVirtual().name("arbiter-sse-keepalive-", 0).factory()
+		);
+		scheduler.scheduleWithFixedDelay(
+				this::sendKeepalive,
+				KEEPALIVE_INTERVAL_SECONDS,
+				KEEPALIVE_INTERVAL_SECONDS,
+				TimeUnit.SECONDS
+		);
+		this.keepaliveScheduler = scheduler;
 	}
 
 	@PreDestroy
 	public void stop() {
+		ScheduledExecutorService scheduler = this.keepaliveScheduler;
+		this.keepaliveScheduler = null;
+		if (scheduler != null) {
+			scheduler.shutdownNow();
+		}
 		AutoCloseable sub = this.subscription;
 		this.subscription = null;
 		if (sub != null) {
@@ -90,6 +111,19 @@ public class EventStreamService {
 						.id(Long.toString(event.seq()))
 						.name("arbiter-event")
 						.data(event, MediaType.APPLICATION_JSON));
+			} catch (IOException | IllegalStateException ex) {
+				emitters.remove(emitter);
+			}
+		}
+	}
+
+	public void sendKeepalive() {
+		if (emitters.isEmpty()) {
+			return;
+		}
+		for (SseEmitter emitter : emitters) {
+			try {
+				emitter.send(SseEmitter.event().comment("keepalive"));
 			} catch (IOException | IllegalStateException ex) {
 				emitters.remove(emitter);
 			}

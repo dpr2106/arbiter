@@ -22,6 +22,8 @@ class ControlRoomStore {
       eventCategory: 'ALL',
       auditFilters: { agentId: '', action: '' },
       demoBusy: false,
+      refreshing: false,
+      auditVerifying: false,
       lastError: null
     };
     this.listeners = new Set();
@@ -87,6 +89,11 @@ class ControlRoomStore {
   }
 
   async refreshAuditOnly() {
+    if (this.state.auditVerifying) {
+      return this.state.auditVerify;
+    }
+    this.state.auditVerifying = true;
+    this.notify();
     try {
       const [auditVerify, auditEntries] = await Promise.all([
         api.auditVerify(),
@@ -97,9 +104,13 @@ class ControlRoomStore {
       ]);
       this.state.auditVerify = auditVerify;
       this.state.auditEntries = auditEntries;
-      this.notify();
+      this.state.lastError = null;
+      return auditVerify;
     } catch (err) {
       this.state.lastError = err.message;
+      throw err;
+    } finally {
+      this.state.auditVerifying = false;
       this.notify();
     }
   }
@@ -109,6 +120,8 @@ class ControlRoomStore {
       return;
     }
     this.refreshInFlight = true;
+    this.state.refreshing = true;
+    this.notify();
     try {
       const [
         health,
@@ -148,12 +161,13 @@ class ControlRoomStore {
       this.state.mergeRuns = mergeRuns;
       this.state.auditEntries = auditEntries;
       this.state.lastError = null;
-      this.notify();
     } catch (err) {
       this.state.lastError = err.message;
-      this.notify();
+      throw err;
     } finally {
       this.refreshInFlight = false;
+      this.state.refreshing = false;
+      this.notify();
     }
   }
 }

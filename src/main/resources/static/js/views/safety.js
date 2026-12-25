@@ -1,14 +1,20 @@
 import { api } from '../api.js';
 import { store } from '../store.js';
 import { badge, btn, clear, el, formatTime, renderTable } from '../dom.js';
+import { toast } from '../toast.js';
 
-async function runSafetyAction(actionFn) {
+async function runSafetyAction(actionFn, successMsg, tone = 'success') {
   try {
     store.state.lastError = null;
     await actionFn();
     await store.refreshAll();
+    if (toast[tone]) {
+      toast[tone](successMsg);
+    }
   } catch (err) {
-    store.state.lastError = err.message || 'Safety action failed';
+    const msg = err.message || 'Safety action failed';
+    store.state.lastError = msg;
+    toast.error(msg);
     store.notify();
   }
 }
@@ -48,7 +54,11 @@ function buildConflictsPanel(state) {
     const actions = el('div', { className: 'cell-actions' });
     if (c.status === 'OPEN') {
       actions.appendChild(
-        btn('Resolve', 'btn-sm btn-primary', () => runSafetyAction(() => api.resolveConflict(c.conflictId, 'MARK_RESOLVED')))
+        btn('Resolve', 'btn-sm btn-primary', () => runSafetyAction(
+          () => api.resolveConflict(c.conflictId, 'MARK_RESOLVED'),
+          `Conflict on ${c.filePath || c.conflictId} marked resolved.`,
+          'success'
+        ))
       );
     } else {
       actions.appendChild(el('span', { className: 'mono', text: formatTime(c.resolvedAt) }));
@@ -95,11 +105,19 @@ function buildViolationsPanel(state) {
     const actions = el('div', { className: 'cell-actions' });
     if (v.status === 'OPEN') {
       actions.appendChild(
-        btn('Dismiss', 'btn-sm', () => runSafetyAction(() => api.resolveViolation(v.violationId, 'DISMISS')))
+        btn('Dismiss', 'btn-sm', () => runSafetyAction(
+          () => api.resolveViolation(v.violationId, 'DISMISS'),
+          `Violation (${v.ruleType}) dismissed.`,
+          'info'
+        ))
       );
       if (v.filePath) {
         actions.appendChild(
-          btn('Rollback File', 'btn-sm btn-danger', () => runSafetyAction(() => api.resolveViolation(v.violationId, 'ROLLBACK_FILE')))
+          btn('Rollback File', 'btn-sm btn-danger', () => runSafetyAction(
+            () => api.resolveViolation(v.violationId, 'ROLLBACK_FILE'),
+            `Rolled back ${v.filePath} via snapshot.`,
+            'warn'
+          ))
         );
       }
     } else {
