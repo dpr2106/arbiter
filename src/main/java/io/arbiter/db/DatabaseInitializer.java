@@ -262,6 +262,26 @@ public class DatabaseInitializer implements ApplicationRunner {
 				""");
 
 		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_merge_runs_repo ON merge_runs(repo_key, started_at DESC)");
+
+		jdbcTemplate.execute("""
+				CREATE TABLE IF NOT EXISTS audit_ledger (
+					seq_id INTEGER PRIMARY KEY,
+					entry_id TEXT NOT NULL UNIQUE,
+					timestamp TEXT NOT NULL,
+					repo_key TEXT NOT NULL,
+					agent_id TEXT,
+					actor TEXT NOT NULL,
+					action TEXT NOT NULL,
+					outcome TEXT NOT NULL,
+					resource_ref TEXT,
+					details_json TEXT NOT NULL,
+					prev_hash TEXT NOT NULL,
+					entry_hash TEXT NOT NULL
+				)
+				""");
+
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_audit_ledger_repo ON audit_ledger(repo_key, seq_id DESC)");
+		jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_audit_ledger_agent ON audit_ledger(agent_id, seq_id DESC)");
 	}
 
 	private void migrateConflictsColumns() {

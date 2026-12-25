@@ -1,11 +1,15 @@
 package io.arbiter.mcp;
 
+import io.arbiter.audit.AuditChainVerification;
+import io.arbiter.audit.AuditEntry;
+import io.arbiter.audit.AuditLedgerService;
 import io.arbiter.lease.ConflictRecord;
 import io.arbiter.lease.LeaseRecord;
 import io.arbiter.lease.LeaseRegistry;
 import io.arbiter.merge.MergeQueueEntry;
 import io.arbiter.merge.MergeRunRecord;
 import io.arbiter.merge.SpeculativeMergeQueueService;
+import io.arbiter.metrics.AgentTelemetryService;
 import io.arbiter.policy.ArbiterPolicyLoader;
 import io.arbiter.policy.ArbiterPolicyLoader.LoadedPolicy;
 import io.arbiter.policy.PolicyViolationRecord;
@@ -32,6 +36,8 @@ public class McpResourceRegistry implements McpResourceProvider {
 	public static final String URI_POLICIES = "arbiter://policies";
 	public static final String URI_VIOLATIONS = "arbiter://violations";
 	public static final String URI_MERGE_QUEUE = "arbiter://merge-queue";
+	public static final String URI_AUDIT = "arbiter://audit";
+	public static final String URI_METRICS = "arbiter://metrics";
 
 	private static final String MIME_JSON = "application/json";
 
@@ -41,6 +47,8 @@ public class McpResourceRegistry implements McpResourceProvider {
 	private final ArbiterPolicyLoader policyLoader;
 	private final PolicyViolationRegistry violationRegistry;
 	private final SpeculativeMergeQueueService mergeQueueService;
+	private final AuditLedgerService auditLedgerService;
+	private final AgentTelemetryService telemetryService;
 	private final ObjectMapper objectMapper;
 	private final List<McpResourceDefinition> definitions;
 
@@ -51,6 +59,8 @@ public class McpResourceRegistry implements McpResourceProvider {
 			ArbiterPolicyLoader policyLoader,
 			PolicyViolationRegistry violationRegistry,
 			SpeculativeMergeQueueService mergeQueueService,
+			AuditLedgerService auditLedgerService,
+			AgentTelemetryService telemetryService,
 			ObjectMapper objectMapper
 	) {
 		this.gitWorktreeService = gitWorktreeService;
@@ -59,6 +69,8 @@ public class McpResourceRegistry implements McpResourceProvider {
 		this.policyLoader = policyLoader;
 		this.violationRegistry = violationRegistry;
 		this.mergeQueueService = mergeQueueService;
+		this.auditLedgerService = auditLedgerService;
+		this.telemetryService = telemetryService;
 		this.objectMapper = objectMapper;
 		this.definitions = List.of(
 				new McpResourceDefinition(
@@ -90,6 +102,18 @@ public class McpResourceRegistry implements McpResourceProvider {
 						"Speculative Merge Queue & Bisect Runs",
 						"Current merge queue entries and recent speculative verification/bisection runs.",
 						MIME_JSON
+				),
+				new McpResourceDefinition(
+						URI_AUDIT,
+						"Tamper-Evident Audit Ledger & Chain Verification",
+						"SHA-256 hash-chain verification verdict alongside recent audit ledger receipts.",
+						MIME_JSON
+				),
+				new McpResourceDefinition(
+						URI_METRICS,
+						"Control-Plane Telemetry & Agent Scorecards",
+						"Live telemetry snapshot aggregating reliability scorecards, collision tiers, policy counts, and merge bisection metrics.",
+						MIME_JSON
 				)
 		);
 	}
@@ -107,6 +131,8 @@ public class McpResourceRegistry implements McpResourceProvider {
 			case URI_POLICIES -> buildPoliciesPayload();
 			case URI_VIOLATIONS -> buildViolationsPayload();
 			case URI_MERGE_QUEUE -> buildMergeQueuePayload();
+			case URI_AUDIT -> buildAuditPayload();
+			case URI_METRICS -> telemetryService.snapshot(null);
 			default -> throw new McpProtocolException(
 					JsonRpcError.INVALID_PARAMS,
 					"Unknown MCP resource URI: " + uri
@@ -188,6 +214,16 @@ public class McpResourceRegistry implements McpResourceProvider {
 		result.put("entryCount", entries.size());
 		result.put("latestRun", recentRuns.isEmpty() ? null : recentRuns.getFirst());
 		result.put("recentRuns", recentRuns);
+		return result;
+	}
+
+	private Map<String, Object> buildAuditPayload() {
+		AuditChainVerification verification = auditLedgerService.verifyChain();
+		List<AuditEntry> recentEntries = auditLedgerService.query(null, null, null, 25);
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("verification", verification);
+		result.put("recentEntries", recentEntries);
+		result.put("entryCount", recentEntries.size());
 		return result;
 	}
 

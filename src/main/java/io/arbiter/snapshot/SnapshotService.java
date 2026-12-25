@@ -1,5 +1,7 @@
 package io.arbiter.snapshot;
 
+import io.arbiter.audit.AuditAction;
+import io.arbiter.audit.AuditLedgerService;
 import io.arbiter.events.ArbiterEventType;
 import io.arbiter.events.EventBus;
 import io.arbiter.lease.WorktreeStateChangedEvent;
@@ -37,17 +39,20 @@ public class SnapshotService {
 	private final GitWorktreeService gitWorktreeService;
 	private final EventBus eventBus;
 	private final ApplicationEventPublisher eventPublisher;
+	private final AuditLedgerService auditLedgerService;
 
 	public SnapshotService(
 			JdbcTemplate jdbcTemplate,
 			GitWorktreeService gitWorktreeService,
 			EventBus eventBus,
-			ApplicationEventPublisher eventPublisher
+			ApplicationEventPublisher eventPublisher,
+			AuditLedgerService auditLedgerService
 	) {
 		this.jdbcTemplate = jdbcTemplate;
 		this.gitWorktreeService = gitWorktreeService;
 		this.eventBus = eventBus;
 		this.eventPublisher = eventPublisher;
+		this.auditLedgerService = auditLedgerService;
 	}
 
 	public List<SnapshotRecord> listSnapshots(String agentId) {
@@ -264,6 +269,16 @@ public class SnapshotService {
 				"Restored snapshot " + snapshot.snapshotId() + " for agent " + agent.agentId(),
 				null,
 				Map.of("snapshotId", snapshot.snapshotId(), "gitRef", snapshot.gitRef())
+		);
+
+		auditLedgerService.record(
+				agent.repoPath(),
+				agent.agentId(),
+				"operator",
+				AuditAction.SNAPSHOT_RESTORED,
+				"RESTORED",
+				snapshot.gitRef(),
+				Map.of("snapshotId", snapshot.snapshotId(), "reason", snapshot.reason())
 		);
 
 		return snapshot;

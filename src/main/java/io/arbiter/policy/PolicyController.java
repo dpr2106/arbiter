@@ -1,5 +1,7 @@
 package io.arbiter.policy;
 
+import io.arbiter.audit.AuditAction;
+import io.arbiter.audit.AuditLedgerService;
 import io.arbiter.events.ArbiterEventType;
 import io.arbiter.events.EventBus;
 import io.arbiter.lease.LeaseRegistry;
@@ -42,6 +44,7 @@ public class PolicyController {
 	private final SymbolLeaseRegistry symbolLeaseRegistry;
 	private final WorktreeWatcherService worktreeWatcherService;
 	private final EventBus eventBus;
+	private final AuditLedgerService auditLedgerService;
 
 	public PolicyController(
 			ArbiterPolicyLoader policyLoader,
@@ -52,7 +55,8 @@ public class PolicyController {
 			LeaseRegistry leaseRegistry,
 			SymbolLeaseRegistry symbolLeaseRegistry,
 			WorktreeWatcherService worktreeWatcherService,
-			EventBus eventBus
+			EventBus eventBus,
+			AuditLedgerService auditLedgerService
 	) {
 		this.policyLoader = policyLoader;
 		this.violationRegistry = violationRegistry;
@@ -63,6 +67,7 @@ public class PolicyController {
 		this.symbolLeaseRegistry = symbolLeaseRegistry;
 		this.worktreeWatcherService = worktreeWatcherService;
 		this.eventBus = eventBus;
+		this.auditLedgerService = auditLedgerService;
 	}
 
 	public record ValidatePolicyRequest(String yaml) {
@@ -202,6 +207,19 @@ public class PolicyController {
 				updated.filePath(),
 				"Resolved policy violation " + updated.violationId() + " via " + action,
 				null,
+				metadata
+		);
+
+		AuditAction auditAction = "ROLLBACK_FILE".equals(action)
+				? AuditAction.FILE_ROLLED_BACK
+				: AuditAction.POLICY_DISMISSED;
+		auditLedgerService.record(
+				updated.repoPath(),
+				updated.agentId(),
+				"operator",
+				auditAction,
+				updated.status(),
+				updated.filePath(),
 				metadata
 		);
 

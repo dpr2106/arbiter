@@ -83,13 +83,13 @@ class McpServerIntegrationTest {
 		assertThat(pingResp.statusCode()).isEqualTo(200);
 		assertThat(objectMapper.readTree(pingResp.body()).path("error").isMissingNode()).isTrue();
 
-		// 4. tools/list -> all 8 tools with inputSchema
+		// 4. tools/list -> all 9 tools with inputSchema
 		HttpResponse<String> toolsListResp = postMcp("""
 				{"jsonrpc":"2.0","id":3,"method":"tools/list"}
 				""");
 		assertThat(toolsListResp.statusCode()).isEqualTo(200);
 		JsonNode toolsArray = objectMapper.readTree(toolsListResp.body()).path("result").path("tools");
-		assertThat(toolsArray.size()).isEqualTo(8);
+		assertThat(toolsArray.size()).isEqualTo(9);
 		List<String> toolNames = new java.util.ArrayList<>();
 		for (JsonNode tool : toolsArray) {
 			toolNames.add(tool.path("name").asText());
@@ -103,16 +103,17 @@ class McpServerIntegrationTest {
 				"arbiter_create_snapshot",
 				"arbiter_scan_now",
 				"arbiter_enqueue_merge",
-				"arbiter_merge_queue_status"
+				"arbiter_merge_queue_status",
+				"arbiter_verify_audit_chain"
 		);
 
-		// 5. resources/list -> all 5 URIs
+		// 5. resources/list -> all 7 URIs
 		HttpResponse<String> resListResp = postMcp("""
 				{"jsonrpc":"2.0","id":4,"method":"resources/list"}
 				""");
 		assertThat(resListResp.statusCode()).isEqualTo(200);
 		JsonNode resArray = objectMapper.readTree(resListResp.body()).path("result").path("resources");
-		assertThat(resArray.size()).isEqualTo(5);
+		assertThat(resArray.size()).isEqualTo(7);
 		List<String> uris = new java.util.ArrayList<>();
 		for (JsonNode res : resArray) {
 			uris.add(res.path("uri").asText());
@@ -122,7 +123,9 @@ class McpServerIntegrationTest {
 				"arbiter://leases",
 				"arbiter://policies",
 				"arbiter://violations",
-				"arbiter://merge-queue"
+				"arbiter://merge-queue",
+				"arbiter://audit",
+				"arbiter://metrics"
 		);
 
 		// 6. Real workspace + agents for tool & resource verification
@@ -202,13 +205,21 @@ class McpServerIntegrationTest {
 			assertThat(mqStatusPayload.has("entries")).isTrue();
 			assertThat(mqStatusPayload.has("recentRuns")).isTrue();
 
-			// resources/read across all 5 URIs
+			// arbiter_verify_audit_chain
+			JsonNode auditVerifyPayload = callTool(102, "arbiter_verify_audit_chain", Map.of("limit", 10));
+			assertThat(auditVerifyPayload.path("valid").asBoolean()).isTrue();
+			assertThat(auditVerifyPayload.path("totalEntries").asLong()).isGreaterThanOrEqualTo(1L);
+			assertThat(auditVerifyPayload.path("recentEntries").isArray()).isTrue();
+
+			// resources/read across all 7 URIs
 			for (String uri : List.of(
 					"arbiter://status",
 					"arbiter://leases",
 					"arbiter://policies",
 					"arbiter://violations",
-					"arbiter://merge-queue"
+					"arbiter://merge-queue",
+					"arbiter://audit",
+					"arbiter://metrics"
 			)) {
 				JsonNode readContent = readResource(11, uri);
 				assertThat(readContent).doesNotContainNull();
@@ -303,7 +314,7 @@ class McpServerIntegrationTest {
 
 		JsonNode r4 = objectMapper.readTree(lines[3]);
 		assertThat(r4.path("id").asInt()).isEqualTo(3);
-		assertThat(r4.path("result").path("tools").size()).isEqualTo(8);
+		assertThat(r4.path("result").path("tools").size()).isEqualTo(9);
 	}
 
 	private JsonNode callTool(int id, String name, Map<String, Object> arguments) throws Exception {

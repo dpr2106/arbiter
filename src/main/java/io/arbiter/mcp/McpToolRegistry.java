@@ -1,5 +1,8 @@
 package io.arbiter.mcp;
 
+import io.arbiter.audit.AuditChainVerification;
+import io.arbiter.audit.AuditEntry;
+import io.arbiter.audit.AuditLedgerService;
 import io.arbiter.lease.ConflictRecord;
 import io.arbiter.lease.DiffHunkParser.LineRange;
 import io.arbiter.lease.DiffHunkParser.ParsedFileChange;
@@ -68,6 +71,7 @@ public class McpToolRegistry implements McpToolProvider {
 	private final SnapshotService snapshotService;
 	private final WorktreeWatcherService worktreeWatcherService;
 	private final SpeculativeMergeQueueService mergeQueueService;
+	private final AuditLedgerService auditLedgerService;
 	private final ObjectMapper objectMapper;
 
 	private final List<McpToolDefinition> toolDefinitions;
@@ -84,6 +88,7 @@ public class McpToolRegistry implements McpToolProvider {
 			SnapshotService snapshotService,
 			WorktreeWatcherService worktreeWatcherService,
 			SpeculativeMergeQueueService mergeQueueService,
+			AuditLedgerService auditLedgerService,
 			ObjectMapper objectMapper
 	) {
 		this.gitWorktreeService = gitWorktreeService;
@@ -97,6 +102,7 @@ public class McpToolRegistry implements McpToolProvider {
 		this.snapshotService = snapshotService;
 		this.worktreeWatcherService = worktreeWatcherService;
 		this.mergeQueueService = mergeQueueService;
+		this.auditLedgerService = auditLedgerService;
 		this.objectMapper = objectMapper;
 		this.toolDefinitions = buildDefinitions();
 	}
@@ -118,6 +124,7 @@ public class McpToolRegistry implements McpToolProvider {
 			case "arbiter_scan_now" -> handleScanNow();
 			case "arbiter_enqueue_merge" -> handleEnqueueMerge(args);
 			case "arbiter_merge_queue_status" -> handleMergeQueueStatus(args);
+			case "arbiter_verify_audit_chain" -> handleVerifyAuditChain(args);
 			default -> throw new McpProtocolException(
 					JsonRpcError.INVALID_PARAMS,
 					"Unknown MCP tool: " + name
@@ -314,6 +321,22 @@ public class McpToolRegistry implements McpToolProvider {
 		return result;
 	}
 
+	private Object handleVerifyAuditChain(Map<String, Object> args) {
+		int limit = optionalBoundedInt(args, "limit", 20, 1, 500);
+		AuditChainVerification verification = auditLedgerService.verifyChain();
+		List<AuditEntry> recentEntries = auditLedgerService.query(null, null, null, limit);
+
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("valid", verification.valid());
+		result.put("totalEntries", verification.totalEntries());
+		result.put("verifiedEntries", verification.verifiedEntries());
+		result.put("headHash", verification.headHash());
+		result.put("firstBrokenSeqId", verification.firstBrokenSeqId());
+		result.put("failureReason", verification.failureReason());
+		result.put("recentEntries", recentEntries);
+		return result;
+	}
+
 	private void collectDefinedSymbolNamesFromDisk(Path repoRoot, String displayFile, Set<String> out) {
 		if (!Files.isDirectory(repoRoot) || !extractorRegistry.supports(displayFile)) {
 			return;
@@ -503,6 +526,24 @@ public class McpToolRegistry implements McpToolProvider {
 		return s;
 	}
 
+	private static int optionalBoundedInt(Map<String, Object> args, String key, int defaultValue, int min, int max) {
+		Object val = args.get(key);
+		if (val == null) {
+			return defaultValue;
+		}
+		if (!(val instanceof Number num)) {
+			throw new McpProtocolException(JsonRpcError.INVALID_PARAMS, key + " must be an integer");
+		}
+		int parsed = num.intValue();
+		if (parsed < min || parsed > max) {
+			throw new McpProtocolException(
+					JsonRpcError.INVALID_PARAMS,
+					key + " must be between " + min + " and " + max
+			);
+		}
+		return parsed;
+	}
+
 	private static List<McpToolDefinition> buildDefinitions() {
 		return List.of(
 				new McpToolDefinition(
@@ -581,6 +622,16 @@ public class McpToolRegistry implements McpToolProvider {
 								Map.of(
 										"repoPath", Map.of("type", "string", "description", "Optional target repository root path"),
 										"baseBranch", Map.of("type", "string", "description", "Optional target base branch filter")
+								),
+								List.of()
+						)
+				),
+				new McpToolDefinition(
+						"arbiter_verify_audit_chain",
+						"Streams and verifies the entire SHA-256 hash-chained audit ledger and returns recent receipts.",
+						schema(
+								Map.of(
+										"limit", Map.of("type", "integer", "description", "Optional max recent entries to return (1-500, default 20)")
 								),
 								List.of()
 						)

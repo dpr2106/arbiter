@@ -1,5 +1,7 @@
 package io.arbiter.runner;
 
+import io.arbiter.audit.AuditAction;
+import io.arbiter.audit.AuditLedgerService;
 import io.arbiter.events.ArbiterEventType;
 import io.arbiter.events.EventBus;
 import io.arbiter.lease.CollisionDetectedEvent;
@@ -50,17 +52,20 @@ public class AgentRunnerService {
 	private final JdbcTemplate jdbcTemplate;
 	private final GitWorktreeService gitWorktreeService;
 	private final EventBus eventBus;
+	private final AuditLedgerService auditLedgerService;
 	private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 	private final ConcurrentHashMap<String, AgentLaneHandle> lanes = new ConcurrentHashMap<>();
 
 	public AgentRunnerService(
 			JdbcTemplate jdbcTemplate,
 			GitWorktreeService gitWorktreeService,
-			EventBus eventBus
+			EventBus eventBus,
+			AuditLedgerService auditLedgerService
 	) {
 		this.jdbcTemplate = jdbcTemplate;
 		this.gitWorktreeService = gitWorktreeService;
 		this.eventBus = eventBus;
+		this.auditLedgerService = auditLedgerService;
 	}
 
 	@FunctionalInterface
@@ -255,6 +260,16 @@ public class AgentRunnerService {
 				Map.of()
 		);
 
+		auditLedgerService.record(
+				agent.repoPath(),
+				agent.agentId(),
+				"operator",
+				AuditAction.AGENT_RESUMED,
+				"ACTIVE",
+				agent.branchName(),
+				Map.of()
+		);
+
 		return gitWorktreeService.getAgent(agent.agentId());
 	}
 
@@ -327,6 +342,16 @@ public class AgentRunnerService {
 				latencyMs,
 				frozenMeta
 		);
+
+		auditLedgerService.record(
+				conflict.repoPath(),
+				collidingAgentId,
+				"watcher",
+				AuditAction.AGENT_FROZEN,
+				"FROZEN",
+				conflict.filePath(),
+				frozenMeta
+		);
 	}
 
 	@EventListener
@@ -385,6 +410,16 @@ public class AgentRunnerService {
 					latencyMs,
 					frozenMeta
 			);
+
+			auditLedgerService.record(
+					violation.repoPath(),
+					violation.agentId(),
+					"policy-engine",
+					AuditAction.AGENT_FROZEN,
+					"FROZEN",
+					violation.filePath(),
+					frozenMeta
+			);
 		}
 	}
 
@@ -409,6 +444,15 @@ public class AgentRunnerService {
 				conflict != null ? conflict.filePath() : null,
 				message,
 				latencyMs,
+				Map.of("reason", message)
+		);
+		auditLedgerService.record(
+				updated.repoPath(),
+				updated.agentId(),
+				"operator",
+				AuditAction.AGENT_FROZEN,
+				"FROZEN",
+				conflict != null ? conflict.filePath() : updated.branchName(),
 				Map.of("reason", message)
 		);
 		return updated;
@@ -445,6 +489,15 @@ public class AgentRunnerService {
 					null,
 					"Agent " + agent.agentId() + " completed work",
 					null,
+					Map.of()
+			);
+			auditLedgerService.record(
+					agent.repoPath(),
+					agent.agentId(),
+					"runner",
+					AuditAction.AGENT_COMPLETED,
+					"COMPLETED",
+					agent.branchName(),
 					Map.of()
 			);
 		}
