@@ -1,9 +1,15 @@
 package io.arbiter.cli;
 
 import io.arbiter.cli.commands.AgentsCommand;
+import io.arbiter.cli.commands.AuditCommand;
 import io.arbiter.cli.commands.ConflictsCommand;
+import io.arbiter.cli.commands.DemoCommand;
 import io.arbiter.cli.commands.HooksCommand;
 import io.arbiter.cli.commands.InitCommand;
+import io.arbiter.cli.commands.McpCommand;
+import io.arbiter.cli.commands.MergeCommand;
+import io.arbiter.cli.commands.MetricsCommand;
+import io.arbiter.cli.commands.ReportCommand;
 import io.arbiter.cli.commands.StatusCommand;
 import io.arbiter.cli.commands.ViolationsCommand;
 import java.io.PrintStream;
@@ -57,7 +63,13 @@ public final class ArbiterCli {
 						new AgentsCommand(),
 						new ConflictsCommand(),
 						new ViolationsCommand(),
-						new HooksCommand()
+						new HooksCommand(),
+						new MergeCommand(),
+						new AuditCommand(),
+						new MetricsCommand(),
+						new ReportCommand(),
+						new McpCommand(),
+						new DemoCommand()
 				),
 				envLookup
 		);
