@@ -4,6 +4,7 @@ import io.arbiter.cli.commands.AgentsCommand;
 import io.arbiter.cli.commands.AuditCommand;
 import io.arbiter.cli.commands.ConflictsCommand;
 import io.arbiter.cli.commands.DemoCommand;
+import io.arbiter.cli.commands.DoctorCommand;
 import io.arbiter.cli.commands.HooksCommand;
 import io.arbiter.cli.commands.InitCommand;
 import io.arbiter.cli.commands.McpCommand;
@@ -69,7 +70,8 @@ public final class ArbiterCli {
 						new MetricsCommand(),
 						new ReportCommand(),
 						new McpCommand(),
-						new DemoCommand()
+						new DemoCommand(),
+						new DoctorCommand()
 				),
 				envLookup
 		);
