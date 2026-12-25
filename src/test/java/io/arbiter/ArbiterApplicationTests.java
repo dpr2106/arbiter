@@ -148,6 +148,14 @@ class ArbiterApplicationTests {
 				"pre_merge_snapshot_ref", "merged_agent_ids_json", "blamed_agent_ids_json",
 				"bisect_steps_json", "summary"
 		);
+
+		List<String> auditCols = jdbcTemplate.queryForList("PRAGMA table_info(audit_ledger);").stream()
+				.map(row -> String.valueOf(row.get("name")))
+				.toList();
+		assertThat(auditCols).containsExactly(
+				"seq_id", "entry_id", "timestamp", "repo_key", "agent_id", "actor",
+				"action", "outcome", "resource_ref", "details_json", "prev_hash", "entry_hash"
+		);
 	}
 
 	@Test
