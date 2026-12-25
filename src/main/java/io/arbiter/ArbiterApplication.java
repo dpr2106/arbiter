@@ -1,5 +1,6 @@
 package io.arbiter;
 
+import io.arbiter.cli.ArbiterCli;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -11,6 +12,11 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class ArbiterApplication {
 
 	public static void main(String[] args) {
+		if (ArbiterCli.isCliInvocation(args)) {
+			int exitCode = ArbiterCli.createDefault().run(args, System.out, System.err);
+			System.exit(exitCode);
+			return;
+		}
 		ensureStorageDirectories(Path.of(".arbiter", "worktrees"));
 		SpringApplication.run(ArbiterApplication.class, args);
 	}
