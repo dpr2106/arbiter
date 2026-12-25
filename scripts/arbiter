@@ -1,0 +1,33 @@
+#!/usr/bin/env sh
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+
+if [ -n "${ARBITER_JAR:-}" ]; then
+    JAR_PATH="$ARBITER_JAR"
+else
+    JAR_PATH=""
+    for candidate in "$REPO_ROOT"/target/arbiter-*.jar; do
+        [ -f "$candidate" ] || continue
+        case "$candidate" in
+            *.jar.original|*.original) continue ;;
+        esac
+        JAR_PATH="$candidate"
+        break
+    done
+fi
+
+if [ -z "$JAR_PATH" ] || [ ! -f "$JAR_PATH" ]; then
+    echo "Error: Executable Arbiter JAR not found${JAR_PATH:+ ($JAR_PATH)}." >&2
+    echo "Run ./mvnw package -DskipTests from $REPO_ROOT first." >&2
+    exit 1
+fi
+
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+    JAVA_BIN="$JAVA_HOME/bin/java"
+else
+    JAVA_BIN="java"
+fi
+
+exec "$JAVA_BIN" -jar "$JAR_PATH" "$@"

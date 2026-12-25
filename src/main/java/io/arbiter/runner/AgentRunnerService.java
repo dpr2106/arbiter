@@ -281,6 +281,43 @@ public class AgentRunnerService {
 		return agent;
 	}
 
+	public AgentRecord completeAgent(String agentId) {
+		AgentRecord agent = gitWorktreeService.getAgent(agentId);
+		AgentLaneHandle lane = lanes.get(agent.agentId());
+		if (lane != null) {
+			lane.frozen.set(false);
+			synchronized (lane.pauseMonitor) {
+				lane.pauseMonitor.notifyAll();
+			}
+		}
+		int updated = jdbcTemplate.update(
+				"UPDATE agents SET status = 'COMPLETED' WHERE agent_id = ? AND status IN ('ACTIVE', 'FROZEN')",
+				agent.agentId()
+		);
+		if (updated > 0) {
+			eventBus.emit(
+					ArbiterEventType.AGENT_COMPLETED,
+					agent.agentId(),
+					null,
+					agent.repoPath(),
+					null,
+					"Agent " + agent.agentId() + " marked completed",
+					null,
+					Map.of()
+			);
+			auditLedgerService.record(
+					agent.repoPath(),
+					agent.agentId(),
+					"operator",
+					AuditAction.AGENT_COMPLETED,
+					"COMPLETED",
+					agent.branchName(),
+					Map.of()
+			);
+		}
+		return gitWorktreeService.getAgent(agent.agentId());
+	}
+
 	@EventListener
 	public void onCollisionDetected(CollisionDetectedEvent event) {
 		ConflictRecord conflict = event.conflict();
