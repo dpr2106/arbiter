@@ -1,14 +1,18 @@
 package io.arbiter.mcp;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.net.URI;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.ObjectMapper;
@@ -29,7 +33,15 @@ public class McpHttpController {
 	}
 
 	@PostMapping(value = "/mcp", produces = MediaType.APPLICATION_JSON_VALUE)
-	public ResponseEntity<JsonRpcResponse> handleMcpRequest(@RequestBody(required = false) String rawBody) {
+	public ResponseEntity<JsonRpcResponse> handleMcpRequest(
+			@RequestHeader(value = "Origin", required = false) String origin,
+			@RequestBody(required = false) String rawBody
+	) {
+		if (!isAllowedOrigin(origin)) {
+			return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
+					JsonRpcResponse.error(null, JsonRpcError.INVALID_REQUEST, "Invalid Origin header: " + origin)
+			);
+		}
 		if (rawBody == null || rawBody.isBlank()) {
 			return ResponseEntity.ok(
 					JsonRpcResponse.error(null, JsonRpcError.INVALID_REQUEST, "Empty JSON-RPC 2.0 request")
@@ -83,6 +95,37 @@ public class McpHttpController {
 		result.put("cursor", cursor);
 		result.put("geminiCli", geminiCli);
 		return result;
+	}
+
+	private static boolean isAllowedOrigin(String origin) {
+		if (origin == null || origin.isBlank()) {
+			return true;
+		}
+		URI uri;
+		try {
+			uri = URI.create(origin.trim());
+		} catch (IllegalArgumentException ex) {
+			return false;
+		}
+		String scheme = uri.getScheme();
+		if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+			return false;
+		}
+		if (uri.getUserInfo() != null
+				|| (uri.getRawPath() != null && !uri.getRawPath().isEmpty())
+				|| uri.getRawQuery() != null
+				|| uri.getRawFragment() != null) {
+			return false;
+		}
+		String host = uri.getHost();
+		if (host == null) {
+			return false;
+		}
+		String lowerHost = host.toLowerCase(Locale.ROOT);
+		return "localhost".equals(lowerHost)
+				|| "127.0.0.1".equals(lowerHost)
+				|| "[::1]".equals(lowerHost)
+				|| "::1".equals(lowerHost);
 	}
 
 	private static String resolveBaseUrl(String overrideBaseUrl, HttpServletRequest request) {
