@@ -6,6 +6,9 @@ import io.arbiter.lease.ConflictRecord;
 import io.arbiter.lease.LeaseRecord;
 import io.arbiter.lease.LeaseRegistry;
 import io.arbiter.lease.WorktreeWatcherService;
+import io.arbiter.merge.MergeQueueRepository;
+import io.arbiter.merge.MergeRunRecord;
+import io.arbiter.merge.SpeculativeMergeQueueService;
 import io.arbiter.policy.EditLoopBreaker;
 import io.arbiter.policy.PolicyRuleType;
 import io.arbiter.policy.PolicyViolationRecord;
@@ -46,7 +49,8 @@ public class DemoSimulatorService {
 	public static final String ALPHA_ID = "agent-alpha";
 	public static final String BETA_ID = "agent-beta";
 	public static final String GAMMA_ID = "agent-gamma";
-	private static final List<String> DEMO_AGENT_IDS = List.of(ALPHA_ID, BETA_ID, GAMMA_ID);
+	public static final String DELTA_ID = "agent-delta";
+	private static final List<String> DEMO_AGENT_IDS = List.of(ALPHA_ID, BETA_ID, GAMMA_ID, DELTA_ID);
 
 	private final GitWorktreeService gitWorktreeService;
 	private final LeaseRegistry leaseRegistry;
@@ -56,6 +60,8 @@ public class DemoSimulatorService {
 	private final WorktreeWatcherService worktreeWatcherService;
 	private final AgentRunnerService agentRunnerService;
 	private final SnapshotService snapshotService;
+	private final SpeculativeMergeQueueService speculativeMergeQueueService;
+	private final MergeQueueRepository mergeQueueRepository;
 	private final EventBus eventBus;
 	private final JdbcTemplate jdbcTemplate;
 	private final Path sandboxDir;
@@ -69,6 +75,8 @@ public class DemoSimulatorService {
 			WorktreeWatcherService worktreeWatcherService,
 			AgentRunnerService agentRunnerService,
 			SnapshotService snapshotService,
+			SpeculativeMergeQueueService speculativeMergeQueueService,
+			MergeQueueRepository mergeQueueRepository,
 			EventBus eventBus,
 			JdbcTemplate jdbcTemplate,
 			@Value("${arbiter.demo.sandbox-dir:.arbiter/demo-sandbox}") String sandboxDir
@@ -81,6 +89,8 @@ public class DemoSimulatorService {
 		this.worktreeWatcherService = worktreeWatcherService;
 		this.agentRunnerService = agentRunnerService;
 		this.snapshotService = snapshotService;
+		this.speculativeMergeQueueService = speculativeMergeQueueService;
+		this.mergeQueueRepository = mergeQueueRepository;
 		this.eventBus = eventBus;
 		this.jdbcTemplate = jdbcTemplate;
 		this.sandboxDir = Path.of(sandboxDir).toAbsolutePath().normalize();
@@ -91,8 +101,21 @@ public class DemoSimulatorService {
 			String sandboxPath,
 			List<AgentRecord> agents,
 			List<LeaseRecord> leases,
-			List<ConflictRecord> conflicts
+			List<ConflictRecord> conflicts,
+			List<String> mergedAgentIds,
+			List<String> blamedAgentIds,
+			Integer bisectStepsCount,
+			MergeRunRecord mergeRun
 	) {
+		public DemoStartResponse(
+				String status,
+				String sandboxPath,
+				List<AgentRecord> agents,
+				List<LeaseRecord> leases,
+				List<ConflictRecord> conflicts
+		) {
+			this(status, sandboxPath, agents, leases, conflicts, List.of(), List.of(), 0, null);
+		}
 	}
 
 	public record DemoResetResponse(
@@ -109,10 +132,16 @@ public class DemoSimulatorService {
 		String scenario = (rawScenario == null || rawScenario.isBlank())
 				? "line"
 				: rawScenario.trim().toLowerCase(Locale.ROOT);
-		if (!"line".equals(scenario) && !"semantic".equals(scenario) && !"policy".equals(scenario)) {
+		if ("merge-bisection".equals(scenario)) {
+			scenario = "merge";
+		}
+		if (!"line".equals(scenario)
+				&& !"semantic".equals(scenario)
+				&& !"policy".equals(scenario)
+				&& !"merge".equals(scenario)) {
 			throw new WorktreeException(
 					HttpStatus.BAD_REQUEST,
-					"Invalid demo scenario (expected 'line', 'semantic', or 'policy'): " + rawScenario
+					"Invalid demo scenario (expected 'line', 'semantic', 'policy', or 'merge'): " + rawScenario
 			);
 		}
 
@@ -124,6 +153,10 @@ public class DemoSimulatorService {
 					HttpStatus.CONFLICT,
 					"Demo agents already exist; call POST /api/demo/reset first"
 			);
+		}
+
+		if ("merge".equals(scenario)) {
+			return runMergeScenario();
 		}
 
 		initializeSandboxRepo("policy".equals(scenario));
@@ -392,6 +425,124 @@ public class DemoSimulatorService {
 		}, false);
 	}
 
+	private DemoStartResponse runMergeScenario() {
+		initializeMergeSandboxRepo();
+		String repoPath = sandboxDir.toString();
+
+		AgentRecord alpha = gitWorktreeService.createAgent(new CreateAgentRequest(ALPHA_ID, repoPath, null));
+		AgentRecord beta = gitWorktreeService.createAgent(new CreateAgentRequest(BETA_ID, repoPath, null));
+		AgentRecord gamma = gitWorktreeService.createAgent(new CreateAgentRequest(GAMMA_ID, repoPath, null));
+		AgentRecord delta = gitWorktreeService.createAgent(new CreateAgentRequest(DELTA_ID, repoPath, null));
+
+		eventBus.emit(
+				ArbiterEventType.DEMO_STARTED,
+				null,
+				null,
+				repoPath,
+				null,
+				"Started 4-agent merge-bisection demo in " + repoPath,
+				null,
+				Map.of("agents", DEMO_AGENT_IDS, "scenario", "merge")
+		);
+
+		CountDownLatch doneLatch = new CountDownLatch(4);
+		AtomicReference<Throwable> failure = new AtomicReference<>();
+
+		submitMergeCommitTask(alpha, "FeatureAlpha.java",
+				"public class FeatureAlpha { public static int val() { return BaseService.calc(10, 20); } }\n",
+				doneLatch, failure);
+		submitMergeCommitTask(beta, "FeatureBeta.java",
+				"public class FeatureBeta { public static int val() { return BaseService.calc(30, 40); } }\n",
+				doneLatch, failure);
+		submitMergeCommitTask(gamma, "BrokenGamma.java",
+				"public class BrokenGamma { public static int broken() { return missingExternalSymbol(); } }\n",
+				doneLatch, failure);
+		submitMergeCommitTask(delta, "FeatureDelta.java",
+				"public class FeatureDelta { public static int val() { return BaseService.calc(50, 60); } }\n",
+				doneLatch, failure);
+
+		awaitLatch(doneLatch, "merge-bisection agents", failure);
+		awaitCompletedStates(List.of(ALPHA_ID, BETA_ID, GAMMA_ID, DELTA_ID));
+
+		for (AgentRecord agent : List.of(alpha, beta, gamma, delta)) {
+			speculativeMergeQueueService.enqueue(repoPath, agent.agentId(), agent.branchName(), "main");
+		}
+		MergeRunRecord mergeRun = speculativeMergeQueueService.processQueue(
+				repoPath,
+				"main",
+				"javac -d . src/*.java"
+		);
+
+		List<AgentRecord> demoAgents = gitWorktreeService.listAgents().stream()
+				.filter(a -> DEMO_AGENT_IDS.contains(a.agentId()))
+				.toList();
+
+		return new DemoStartResponse(
+				"COMPLETED",
+				repoPath,
+				demoAgents,
+				leaseRegistry.listLeases(),
+				leaseRegistry.listConflicts("OPEN"),
+				mergeRun.mergedAgentIds(),
+				mergeRun.blamedAgentIds(),
+				mergeRun.bisectSteps().size(),
+				mergeRun
+		);
+	}
+
+	private void submitMergeCommitTask(
+			AgentRecord agent,
+			String javaFileName,
+			String sourceCode,
+			CountDownLatch doneLatch,
+			AtomicReference<Throwable> failure
+	) {
+		agentRunnerService.submitAgentTask(agent.agentId(), ctx -> {
+			try {
+				ctx.log("Writing src/" + javaFileName + " on branch " + agent.branchName());
+				Path worktreeRoot = Path.of(agent.worktreePath());
+				Path srcDir = worktreeRoot.resolve("src");
+				Files.createDirectories(srcDir);
+				Files.writeString(srcDir.resolve(javaFileName), sourceCode);
+
+				GitResult addRes = gitWorktreeService.runGitCommand(worktreeRoot, List.of("add", "-A"));
+				if (addRes.exitCode() != 0) {
+					throw new WorktreeException(HttpStatus.CONFLICT, "git add failed: " + addRes.output());
+				}
+				GitResult commitRes = gitWorktreeService.runGitCommand(
+						worktreeRoot,
+						List.of("commit", "-m", "feat(" + agent.agentId() + "): add " + javaFileName)
+				);
+				if (commitRes.exitCode() != 0) {
+					throw new WorktreeException(HttpStatus.CONFLICT, "git commit failed: " + commitRes.output());
+				}
+				ctx.log("Committed " + javaFileName + " cleanly");
+			} catch (Throwable t) {
+				failure.compareAndSet(null, t);
+				throw t;
+			} finally {
+				doneLatch.countDown();
+			}
+		}, true);
+	}
+
+	private void awaitCompletedStates(List<String> agentIds) {
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (System.nanoTime() < deadline) {
+			boolean allCompleted = agentIds.stream()
+					.allMatch(id -> "COMPLETED".equals(gitWorktreeService.getAgent(id).status()));
+			if (allCompleted) {
+				return;
+			}
+			try {
+				Thread.sleep(20);
+			} catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+				return;
+			}
+		}
+	}
+
 	public synchronized DemoResetResponse resetDemo() {
 		String normSandbox = Files.exists(sandboxDir)
 				? LeaseRegistry.normalizeRepoPath(sandboxDir.toString())
@@ -410,14 +561,15 @@ public class DemoSimulatorService {
 		}
 
 		jdbcTemplate.update(
-				"DELETE FROM conflicts WHERE repo_path = ? OR owner_agent_id IN (?, ?, ?) OR colliding_agent_id IN (?, ?, ?)",
+				"DELETE FROM conflicts WHERE repo_path = ? OR owner_agent_id IN (?, ?, ?, ?) OR colliding_agent_id IN (?, ?, ?, ?)",
 				normSandbox,
-				ALPHA_ID, BETA_ID, GAMMA_ID,
-				ALPHA_ID, BETA_ID, GAMMA_ID
+				ALPHA_ID, BETA_ID, GAMMA_ID, DELTA_ID,
+				ALPHA_ID, BETA_ID, GAMMA_ID, DELTA_ID
 		);
 		leaseRegistry.clearResolvedSuppressions(normSandbox, DEMO_AGENT_IDS);
 		policyViolationRegistry.purgeRepo(normSandbox);
 		editLoopBreaker.purgeRepo(normSandbox);
+		mergeQueueRepository.purgeRepo(normSandbox);
 		for (String agentId : DEMO_AGENT_IDS) {
 			policyViolationRegistry.purgeAgent(agentId);
 			editLoopBreaker.purgeAgent(agentId);
@@ -491,6 +643,40 @@ public class DemoSimulatorService {
 				Thread.currentThread().interrupt();
 				return;
 			}
+		}
+	}
+
+	private void initializeMergeSandboxRepo() {
+		deleteDirectoryQuietly(sandboxDir);
+		try {
+			Files.createDirectories(sandboxDir.resolve("src"));
+			runSandboxGit("init", "-b", "main");
+			runSandboxGit("config", "user.email", "demo@arbiter.local");
+			runSandboxGit("config", "user.name", "Arbiter Demo");
+
+			Files.writeString(sandboxDir.resolve("src/BaseService.java"), """
+					public class BaseService {
+						public static int calc(int a, int b) {
+							return a + b;
+						}
+					}
+					""");
+			Files.writeString(sandboxDir.resolve("arbiter.yml"), """
+					mergeQueue:
+					  verifyCommand: "javac -d . src/*.java"
+					  verifyTimeoutSeconds: 30
+					  maxBatchSize: 8
+					  requireCleanPolicies: true
+					""");
+
+			runSandboxGit("add", ".");
+			runSandboxGit("commit", "-m", "chore: seed merge-bisection Java sandbox");
+		} catch (IOException ex) {
+			throw new WorktreeException(
+					HttpStatus.INTERNAL_SERVER_ERROR,
+					"Failed to initialize merge-bisection demo sandbox: " + ex.getMessage(),
+					ex
+			);
 		}
 	}
 
