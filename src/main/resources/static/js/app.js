@@ -1,5 +1,8 @@
+import { api } from './api.js';
 import { store } from './store.js';
 import { clear, el, truncateHash } from './dom.js';
+import { renderOverview } from './views/overview.js';
+import { renderSafety } from './views/safety.js';
 
 function updateTopBar(state) {
   const healthPill = document.getElementById('pill-health');
@@ -57,6 +60,26 @@ function renderShellKpis(state) {
   }
 }
 
+function updateDemoBar(state) {
+  const demoButtons = document.querySelectorAll('[data-demo-scenario]');
+  demoButtons.forEach((b) => {
+    b.disabled = Boolean(state.demoBusy);
+  });
+  const resetBtn = document.getElementById('btn-demo-reset');
+  if (resetBtn) {
+    resetBtn.disabled = Boolean(state.demoBusy);
+  }
+
+  const label = document.getElementById('demo-status-label');
+  if (label && state.lastError) {
+    label.style.color = 'var(--accent-crimson)';
+    label.textContent = `Error: ${state.lastError}`;
+  } else if (label && state.demoBusy) {
+    label.style.color = 'var(--accent-amber)';
+    label.textContent = 'Running scenario...';
+  }
+}
+
 function wireNavigation() {
   document.querySelectorAll('.nav-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
@@ -65,10 +88,57 @@ function wireNavigation() {
   });
 
   document.getElementById('btn-refresh').addEventListener('click', () => store.refreshAll());
+
+  document.querySelectorAll('[data-demo-scenario]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const scenario = button.dataset.demoScenario;
+      const statusLabel = document.getElementById('demo-status-label');
+      store.state.demoBusy = true;
+      store.state.lastError = null;
+      store.notify();
+      try {
+        const res = await api.demoStart(scenario);
+        if (statusLabel) {
+          statusLabel.style.color = 'var(--accent-emerald)';
+          statusLabel.textContent = (res && res.summary) ? res.summary : `Scenario "${scenario}" started.`;
+        }
+        await store.refreshAll();
+      } catch (err) {
+        store.state.lastError = err.message || `Failed to run "${scenario}" scenario`;
+      } finally {
+        store.state.demoBusy = false;
+        store.notify();
+      }
+    });
+  });
+
+  const resetBtn = document.getElementById('btn-demo-reset');
+  if (resetBtn) {
+    resetBtn.addEventListener('click', async () => {
+      const statusLabel = document.getElementById('demo-status-label');
+      store.state.demoBusy = true;
+      store.state.lastError = null;
+      store.notify();
+      try {
+        await api.demoReset();
+        if (statusLabel) {
+          statusLabel.style.color = 'var(--text-secondary)';
+          statusLabel.textContent = 'Demo workspace reset.';
+        }
+        await store.refreshAll();
+      } catch (err) {
+        store.state.lastError = err.message || 'Demo reset failed';
+      } finally {
+        store.state.demoBusy = false;
+        store.notify();
+      }
+    });
+  }
 }
 
 function render(state) {
   updateTopBar(state);
+  updateDemoBar(state);
   renderShellKpis(state);
 
   document.querySelectorAll('.nav-tab').forEach((tab) => {
@@ -80,6 +150,12 @@ function render(state) {
     if (section) {
       section.classList.toggle('hidden', state.activeTab !== name);
     }
+  }
+
+  if (state.activeTab === 'overview') {
+    renderOverview(document.getElementById('view-overview'), state);
+  } else if (state.activeTab === 'safety') {
+    renderSafety(document.getElementById('view-safety'), state);
   }
 }
 
