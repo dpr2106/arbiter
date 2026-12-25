@@ -65,8 +65,10 @@ public class PathAndBudgetPolicyEvaluator {
 		int totalChangedLines = 0;
 
 		for (ParsedFileChange change : changes) {
-			String displayFile = LeaseRegistry.normalizeFilePath(normRepo, change.filePath());
-			String fileKey = LeaseRegistry.normalizeFileKey(normRepo, displayFile);
+			String displayFile = normalizeSafeDisplayPath(normRepo, change.filePath());
+			String fileKey = LeaseRegistry.isCaseInsensitivePath(normRepo)
+					? displayFile.toLowerCase(java.util.Locale.ROOT)
+					: displayFile;
 			distinctFiles.add(fileKey);
 
 			String matchedGlob = findMatchingProtectedGlob(config.protectedPaths(), displayFile, caseInsensitive);
@@ -238,6 +240,37 @@ public class PathAndBudgetPolicyEvaluator {
 		return Pattern.compile(regex.toString(), flags);
 	}
 
+	private static String normalizeSafeDisplayPath(String normRepo, String rawFilePath) {
+		if (rawFilePath != null && !rawFilePath.isBlank()) {
+			String trimmed = rawFilePath.trim().replace('\\', '/');
+			if (!trimmed.startsWith("/") && !trimmed.matches("^[a-zA-Z]:.*$")) {
+				String collapsed = collapseIntraRepoDotSegments(trimmed);
+				if (collapsed != null && !collapsed.isEmpty()) {
+					return collapsed;
+				}
+			}
+		}
+		return LeaseRegistry.normalizeFilePath(normRepo, rawFilePath);
+	}
+
+	private static String collapseIntraRepoDotSegments(String rawSlashes) {
+		List<String> segments = new ArrayList<>();
+		for (String part : rawSlashes.split("/")) {
+			if (part.isEmpty() || ".".equals(part)) {
+				continue;
+			}
+			if ("..".equals(part)) {
+				if (segments.isEmpty()) {
+					return null;
+				}
+				segments.removeLast();
+				continue;
+			}
+			segments.add(part);
+		}
+		return String.join("/", segments);
+	}
+
 	private static String normalizeRelativeSlashes(String raw) {
 		String s = raw.replace('\\', '/');
 		while (s.startsWith("./")) {
@@ -246,7 +279,8 @@ public class PathAndBudgetPolicyEvaluator {
 		while (s.startsWith("/")) {
 			s = s.substring(1);
 		}
-		return s;
+		String collapsed = collapseIntraRepoDotSegments(s);
+		return collapsed != null ? collapsed : s;
 	}
 
 	private static int countNonEmptyRawLines(String text) {

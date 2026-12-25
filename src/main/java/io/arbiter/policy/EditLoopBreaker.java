@@ -206,11 +206,8 @@ public class EditLoopBreaker implements ApplicationRunner {
 				return Optional.empty();
 			}
 
+			pruneExpiredInMemory(cutoff);
 			Deque<EditEntry> window = windowByFile.computeIfAbsent(scopeKey, ignored -> new ArrayDeque<>());
-			List<String> expiredIds = new ArrayList<>();
-			while (!window.isEmpty() && window.peekFirst().recordedAt().isBefore(cutoff)) {
-				expiredIds.add(window.removeFirst().entryId());
-			}
 
 			EditEntry entry = new EditEntry(
 					UUID.randomUUID().toString(),
@@ -225,10 +222,9 @@ public class EditLoopBreaker implements ApplicationRunner {
 			window.addLast(entry);
 			lastHashByFile.put(scopeKey, contentHash);
 
+			String cutoffIso = cutoff.toString();
 			transactionTemplate.executeWithoutResult(status -> {
-				for (String expiredId : expiredIds) {
-					jdbcTemplate.update("DELETE FROM agent_edit_history WHERE entry_id = ?", expiredId);
-				}
+				jdbcTemplate.update("DELETE FROM agent_edit_history WHERE recorded_at < ?", cutoffIso);
 				jdbcTemplate.update(
 						"""
 						INSERT INTO agent_edit_history (
@@ -301,6 +297,54 @@ public class EditLoopBreaker implements ApplicationRunner {
 	public void onAgentDeleting(AgentDeletingEvent event) {
 		if (event != null && event.agentId() != null) {
 			purgeAgent(event.agentId());
+		}
+	}
+
+	public int purgeAgentFile(String agentId, String repoPath, String filePath) {
+		if (agentId == null || agentId.isBlank() || filePath == null || filePath.isBlank()) {
+			return 0;
+		}
+		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
+		String displayFile = LeaseRegistry.normalizeFilePath(normRepo, filePath);
+		String fileKey = LeaseRegistry.normalizeFileKey(normRepo, displayFile);
+		FileScopeKey scopeKey = new FileScopeKey(normRepo, agentId, fileKey);
+
+		lock.writeLock().lock();
+		try {
+			Integer deleted = transactionTemplate.execute(status -> {
+				if (LeaseRegistry.isCaseInsensitivePath(normRepo)) {
+					return jdbcTemplate.update(
+							"DELETE FROM agent_edit_history WHERE agent_id = ? AND repo_path = ? AND LOWER(file_path) = ?",
+							agentId,
+							normRepo,
+							fileKey
+					);
+				}
+				return jdbcTemplate.update(
+						"DELETE FROM agent_edit_history WHERE agent_id = ? AND repo_path = ? AND file_path = ?",
+						agentId,
+						normRepo,
+						displayFile
+				);
+			});
+			windowByFile.remove(scopeKey);
+			lastHashByFile.remove(scopeKey);
+			return deleted != null ? deleted : 0;
+		} finally {
+			lock.writeLock().unlock();
+		}
+	}
+
+	private void pruneExpiredInMemory(Instant cutoff) {
+		var it = windowByFile.entrySet().iterator();
+		while (it.hasNext()) {
+			Deque<EditEntry> deque = it.next().getValue();
+			while (!deque.isEmpty() && deque.peekFirst().recordedAt().isBefore(cutoff)) {
+				deque.removeFirst();
+			}
+			if (deque.isEmpty()) {
+				it.remove();
+			}
 		}
 	}
 

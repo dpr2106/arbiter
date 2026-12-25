@@ -127,6 +127,7 @@ public class PolicyEnforcementService {
 						gitWorktreeService.rollbackFileInWorktree(worktreePath, violation.filePath());
 						leaseRegistry.releaseAgentFileLeases(agent.agentId(), agent.repoPath(), violation.filePath());
 						symbolLeaseRegistry.removeAgentFileState(agent.agentId(), agent.repoPath(), violation.filePath());
+						editLoopBreaker.purgeAgentFile(agent.agentId(), agent.repoPath(), violation.filePath());
 						worktreeModified = true;
 					}
 				}
