@@ -3,6 +3,9 @@ package io.arbiter.mcp;
 import io.arbiter.lease.ConflictRecord;
 import io.arbiter.lease.LeaseRecord;
 import io.arbiter.lease.LeaseRegistry;
+import io.arbiter.merge.MergeQueueEntry;
+import io.arbiter.merge.MergeRunRecord;
+import io.arbiter.merge.SpeculativeMergeQueueService;
 import io.arbiter.policy.ArbiterPolicyLoader;
 import io.arbiter.policy.ArbiterPolicyLoader.LoadedPolicy;
 import io.arbiter.policy.PolicyViolationRecord;
@@ -28,6 +31,7 @@ public class McpResourceRegistry implements McpResourceProvider {
 	public static final String URI_LEASES = "arbiter://leases";
 	public static final String URI_POLICIES = "arbiter://policies";
 	public static final String URI_VIOLATIONS = "arbiter://violations";
+	public static final String URI_MERGE_QUEUE = "arbiter://merge-queue";
 
 	private static final String MIME_JSON = "application/json";
 
@@ -36,6 +40,7 @@ public class McpResourceRegistry implements McpResourceProvider {
 	private final SymbolLeaseRegistry symbolLeaseRegistry;
 	private final ArbiterPolicyLoader policyLoader;
 	private final PolicyViolationRegistry violationRegistry;
+	private final SpeculativeMergeQueueService mergeQueueService;
 	private final ObjectMapper objectMapper;
 	private final List<McpResourceDefinition> definitions;
 
@@ -45,6 +50,7 @@ public class McpResourceRegistry implements McpResourceProvider {
 			SymbolLeaseRegistry symbolLeaseRegistry,
 			ArbiterPolicyLoader policyLoader,
 			PolicyViolationRegistry violationRegistry,
+			SpeculativeMergeQueueService mergeQueueService,
 			ObjectMapper objectMapper
 	) {
 		this.gitWorktreeService = gitWorktreeService;
@@ -52,6 +58,7 @@ public class McpResourceRegistry implements McpResourceProvider {
 		this.symbolLeaseRegistry = symbolLeaseRegistry;
 		this.policyLoader = policyLoader;
 		this.violationRegistry = violationRegistry;
+		this.mergeQueueService = mergeQueueService;
 		this.objectMapper = objectMapper;
 		this.definitions = List.of(
 				new McpResourceDefinition(
@@ -77,6 +84,12 @@ public class McpResourceRegistry implements McpResourceProvider {
 						"Open Policy Violations",
 						"Active OPEN policy violations (protected paths, diff budgets, redacted secrets, edit loops).",
 						MIME_JSON
+				),
+				new McpResourceDefinition(
+						URI_MERGE_QUEUE,
+						"Speculative Merge Queue & Bisect Runs",
+						"Current merge queue entries and recent speculative verification/bisection runs.",
+						MIME_JSON
 				)
 		);
 	}
@@ -93,6 +106,7 @@ public class McpResourceRegistry implements McpResourceProvider {
 			case URI_LEASES -> buildLeasesPayload();
 			case URI_POLICIES -> buildPoliciesPayload();
 			case URI_VIOLATIONS -> buildViolationsPayload();
+			case URI_MERGE_QUEUE -> buildMergeQueuePayload();
 			default -> throw new McpProtocolException(
 					JsonRpcError.INVALID_PARAMS,
 					"Unknown MCP resource URI: " + uri
@@ -163,6 +177,17 @@ public class McpResourceRegistry implements McpResourceProvider {
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("violations", openViolations);
 		result.put("count", openViolations.size());
+		return result;
+	}
+
+	private Map<String, Object> buildMergeQueuePayload() {
+		List<MergeQueueEntry> entries = mergeQueueService.listEntries(null, null, null);
+		List<MergeRunRecord> recentRuns = mergeQueueService.listRuns(null, 10);
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("entries", entries);
+		result.put("entryCount", entries.size());
+		result.put("latestRun", recentRuns.isEmpty() ? null : recentRuns.getFirst());
+		result.put("recentRuns", recentRuns);
 		return result;
 	}
 
