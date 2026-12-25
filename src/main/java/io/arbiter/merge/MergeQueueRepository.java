@@ -316,6 +316,29 @@ public class MergeQueueRepository {
 		);
 	}
 
+	public Optional<MergeRunRecord> findRunById(String runId) {
+		if (runId == null || runId.isBlank()) {
+			return Optional.empty();
+		}
+		List<MergeRunRecord> found = jdbcTemplate.query(
+				"""
+				SELECT run_id, repo_key, base_branch, started_at, finished_at, verify_command,
+				       pre_merge_snapshot_ref, merged_agent_ids_json, blamed_agent_ids_json,
+				       bisect_steps_json, summary
+				FROM merge_runs
+				WHERE run_id = ?
+				""",
+				this::mapRunRow,
+				runId.trim()
+		);
+		return found.isEmpty() ? Optional.empty() : Optional.of(found.getFirst());
+	}
+
+	public MergeRunRecord getRun(String runId) {
+		return findRunById(runId).orElseThrow(() ->
+				new WorktreeException(HttpStatus.NOT_FOUND, "Merge run not found: " + runId));
+	}
+
 	public int purgeRepo(String repoPath) {
 		if (repoPath == null || repoPath.isBlank()) {
 			return 0;

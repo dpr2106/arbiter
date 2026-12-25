@@ -123,6 +123,24 @@ public class SpeculativeMergeQueueService {
 		return mergeQueueRepository.listRuns(repoPath, limit);
 	}
 
+	public MergeRunRecord getRun(String runId) {
+		return mergeQueueRepository.getRun(runId);
+	}
+
+	public MergePreflightService.PreflightResult preflight(String repoPath, String baseBranch, String branchName) {
+		String effectiveBase = (baseBranch == null || baseBranch.isBlank())
+				? DEFAULT_BASE_BRANCH
+				: baseBranch.trim();
+		MergePreflightService.validateRef(effectiveBase, "baseBranch");
+		MergePreflightService.validateRef(branchName, "branchName");
+
+		Path repoRoot = resolveRepoRoot(repoPath);
+		ensureLocalBranchExists(repoRoot, effectiveBase, "baseBranch");
+		ensureLocalBranchExists(repoRoot, branchName.trim(), "branchName");
+
+		return preflightService.checkMergeability(repoRoot, effectiveBase, branchName.trim());
+	}
+
 	public MergeRunRecord processQueue(String repoPath, String baseBranchOverride, String verifyCommandOverride) {
 		Path repoRoot = resolveRepoRoot(repoPath);
 		String repoKey = LeaseRegistry.normalizeRepoPath(repoRoot.toString());
