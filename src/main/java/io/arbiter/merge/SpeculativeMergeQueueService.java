@@ -1,5 +1,7 @@
 package io.arbiter.merge;
 
+import io.arbiter.audit.AuditAction;
+import io.arbiter.audit.AuditLedgerService;
 import io.arbiter.events.ArbiterEventType;
 import io.arbiter.events.EventBus;
 import io.arbiter.lease.LeaseRegistry;
@@ -27,6 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -47,7 +50,29 @@ public class SpeculativeMergeQueueService {
 	private final ArbiterPolicyLoader policyLoader;
 	private final PolicyViolationRegistry policyViolationRegistry;
 	private final EventBus eventBus;
+	private final AuditLedgerService auditLedgerService;
 	private final ConcurrentHashMap<String, ReentrantLock> repoLocks = new ConcurrentHashMap<>();
+
+	@Autowired
+	public SpeculativeMergeQueueService(
+			MergeQueueRepository mergeQueueRepository,
+			MergePreflightService preflightService,
+			MergeVerificationRunner verificationRunner,
+			GitWorktreeService gitWorktreeService,
+			ArbiterPolicyLoader policyLoader,
+			PolicyViolationRegistry policyViolationRegistry,
+			EventBus eventBus,
+			AuditLedgerService auditLedgerService
+	) {
+		this.mergeQueueRepository = mergeQueueRepository;
+		this.preflightService = preflightService;
+		this.verificationRunner = verificationRunner;
+		this.gitWorktreeService = gitWorktreeService;
+		this.policyLoader = policyLoader;
+		this.policyViolationRegistry = policyViolationRegistry;
+		this.eventBus = eventBus;
+		this.auditLedgerService = auditLedgerService;
+	}
 
 	public SpeculativeMergeQueueService(
 			MergeQueueRepository mergeQueueRepository,
@@ -58,13 +83,16 @@ public class SpeculativeMergeQueueService {
 			PolicyViolationRegistry policyViolationRegistry,
 			EventBus eventBus
 	) {
-		this.mergeQueueRepository = mergeQueueRepository;
-		this.preflightService = preflightService;
-		this.verificationRunner = verificationRunner;
-		this.gitWorktreeService = gitWorktreeService;
-		this.policyLoader = policyLoader;
-		this.policyViolationRegistry = policyViolationRegistry;
-		this.eventBus = eventBus;
+		this(
+				mergeQueueRepository,
+				preflightService,
+				verificationRunner,
+				gitWorktreeService,
+				policyLoader,
+				policyViolationRegistry,
+				eventBus,
+				null
+		);
 	}
 
 	public MergeQueueEntry enqueue(String repoPath, String agentId, String branchName, String baseBranch) {
@@ -93,6 +121,21 @@ public class SpeculativeMergeQueueService {
 				effectiveBase
 		);
 		emitQueueUpdated(entry, "Enqueued branch " + entry.branchName() + " onto " + effectiveBase);
+		if (auditLedgerService != null) {
+			auditLedgerService.record(
+					repoRoot.toString(),
+					validAgentId,
+					"merge-queue",
+					AuditAction.MERGE_ENQUEUED,
+					"QUEUED",
+					entry.branchName(),
+					Map.of(
+							"entryId", entry.entryId(),
+							"baseBranch", entry.baseBranch(),
+							"position", entry.position()
+					)
+			);
+		}
 		return entry;
 	}
 
@@ -293,6 +336,24 @@ public class SpeculativeMergeQueueService {
 								"stepCount", steps.size()
 						)
 				);
+
+				if (auditLedgerService != null) {
+					auditLedgerService.record(
+							repoRoot.toString(),
+							null,
+							"merge-queue",
+							AuditAction.MERGE_RUN_COMPLETED,
+							blamedAgents.isEmpty() ? "MERGED" : "PARTIAL",
+							baseBranch,
+							Map.of(
+									"runId", runId,
+									"mergedAgentIds", mergedAgents,
+									"blamedAgentIds", blamedAgents,
+									"stepCount", steps.size(),
+									"preMergeSnapshotRef", safetyRef
+							)
+					);
+				}
 
 				return runRecord;
 			} finally {
@@ -959,6 +1020,17 @@ public class SpeculativeMergeQueueService {
 				"Blamed agent " + entry.agentId() + " (" + blame.status() + "): " + blame.reason(),
 				metadata
 		);
+		if (auditLedgerService != null) {
+			auditLedgerService.record(
+					repoRoot.toString(),
+					entry.agentId(),
+					"merge-queue",
+					AuditAction.MERGE_CULPRIT_BLAMED,
+					blame.status().name(),
+					entry.branchName(),
+					metadata
+			);
+		}
 	}
 
 	private void emitEvent(

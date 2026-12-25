@@ -1,5 +1,7 @@
 package io.arbiter.worktree;
 
+import io.arbiter.audit.AuditAction;
+import io.arbiter.audit.AuditLedgerService;
 import io.arbiter.events.ArbiterEventType;
 import io.arbiter.events.EventBus;
 import io.arbiter.lease.DiffHunkParser;
@@ -47,6 +49,7 @@ public class GitWorktreeService {
 	private final LeaseRegistry leaseRegistry;
 	private final EventBus eventBus;
 	private final ApplicationEventPublisher eventPublisher;
+	private final AuditLedgerService auditLedgerService;
 	private final ConcurrentHashMap<String, ReentrantLock> agentLocks = new ConcurrentHashMap<>();
 
 	@Autowired
@@ -56,7 +59,8 @@ public class GitWorktreeService {
 			@Value("${arbiter.git.timeout-ms:30000}") long gitTimeoutMs,
 			LeaseRegistry leaseRegistry,
 			EventBus eventBus,
-			ApplicationEventPublisher eventPublisher
+			ApplicationEventPublisher eventPublisher,
+			AuditLedgerService auditLedgerService
 	) {
 		this.jdbcTemplate = jdbcTemplate;
 		this.worktreesRoot = Path.of(worktreesDir).toAbsolutePath().normalize();
@@ -64,6 +68,18 @@ public class GitWorktreeService {
 		this.leaseRegistry = leaseRegistry;
 		this.eventBus = eventBus;
 		this.eventPublisher = eventPublisher;
+		this.auditLedgerService = auditLedgerService;
+	}
+
+	public GitWorktreeService(
+			JdbcTemplate jdbcTemplate,
+			String worktreesDir,
+			long gitTimeoutMs,
+			LeaseRegistry leaseRegistry,
+			EventBus eventBus,
+			ApplicationEventPublisher eventPublisher
+	) {
+		this(jdbcTemplate, worktreesDir, gitTimeoutMs, leaseRegistry, eventBus, eventPublisher, null);
 	}
 
 	public GitWorktreeService(
@@ -71,7 +87,7 @@ public class GitWorktreeService {
 			String worktreesDir,
 			long gitTimeoutMs
 	) {
-		this(jdbcTemplate, worktreesDir, gitTimeoutMs, null, null, null);
+		this(jdbcTemplate, worktreesDir, gitTimeoutMs, null, null, null, null);
 	}
 
 	public List<AgentRecord> listAgents() {
@@ -177,6 +193,18 @@ public class GitWorktreeService {
 						"Created worktree for agent " + record.agentId() + " on branch " + record.branchName(),
 						null,
 						Map.of("branchName", record.branchName(), "worktreePath", record.worktreePath())
+				);
+			}
+
+			if (auditLedgerService != null) {
+				auditLedgerService.record(
+						record.repoPath(),
+						record.agentId(),
+						"control-plane",
+						AuditAction.AGENT_CREATED,
+						"ACTIVE",
+						record.branchName(),
+						Map.of("worktreePath", record.worktreePath(), "branchName", record.branchName())
 				);
 			}
 

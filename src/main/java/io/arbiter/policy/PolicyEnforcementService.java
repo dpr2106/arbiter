@@ -1,5 +1,7 @@
 package io.arbiter.policy;
 
+import io.arbiter.audit.AuditAction;
+import io.arbiter.audit.AuditLedgerService;
 import io.arbiter.events.ArbiterEventType;
 import io.arbiter.events.EventBus;
 import io.arbiter.lease.DiffHunkParser.ParsedFileChange;
@@ -38,6 +40,7 @@ public class PolicyEnforcementService {
 	private final SymbolLeaseRegistry symbolLeaseRegistry;
 	private final EventBus eventBus;
 	private final ApplicationEventPublisher eventPublisher;
+	private final AuditLedgerService auditLedgerService;
 
 	public PolicyEnforcementService(
 			ArbiterPolicyLoader policyLoader,
@@ -50,7 +53,8 @@ public class PolicyEnforcementService {
 			LeaseRegistry leaseRegistry,
 			SymbolLeaseRegistry symbolLeaseRegistry,
 			EventBus eventBus,
-			ApplicationEventPublisher eventPublisher
+			ApplicationEventPublisher eventPublisher,
+			AuditLedgerService auditLedgerService
 	) {
 		this.policyLoader = policyLoader;
 		this.pathAndBudgetEvaluator = pathAndBudgetEvaluator;
@@ -63,6 +67,7 @@ public class PolicyEnforcementService {
 		this.symbolLeaseRegistry = symbolLeaseRegistry;
 		this.eventBus = eventBus;
 		this.eventPublisher = eventPublisher;
+		this.auditLedgerService = auditLedgerService;
 	}
 
 	/**
@@ -101,6 +106,16 @@ public class PolicyEnforcementService {
 
 		for (PolicyViolationRecord violation : newlyRecorded) {
 			long latencyMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - scanStartNanos));
+			Map<String, Object> redactedMeta = redactedEventMetadata(violation);
+			auditLedgerService.record(
+					violation.repoPath(),
+					violation.agentId(),
+					"policy-engine",
+					AuditAction.POLICY_VIOLATION,
+					violation.action().name(),
+					violation.filePath(),
+					redactedMeta
+			);
 
 			if (violation.action() == PolicyAction.WARN) {
 				eventBus.emit(
@@ -111,7 +126,7 @@ public class PolicyEnforcementService {
 						violation.filePath(),
 						"Policy WARN (" + violation.ruleType().name() + "): " + violation.detail(),
 						latencyMs,
-						redactedEventMetadata(violation)
+						redactedMeta
 				);
 				continue;
 			}
@@ -129,6 +144,16 @@ public class PolicyEnforcementService {
 						symbolLeaseRegistry.removeAgentFileState(agent.agentId(), agent.repoPath(), violation.filePath());
 						editLoopBreaker.purgeAgentFile(agent.agentId(), agent.repoPath(), violation.filePath());
 						worktreeModified = true;
+						auditLedgerService.record(
+								agent.repoPath(),
+								agent.agentId(),
+								"policy-engine",
+								AuditAction.FILE_ROLLED_BACK,
+								"ROLLED_BACK",
+								violation.filePath(),
+								Map.of("violationId", violation.violationId(), "snapshotId", snapshot.snapshotId(),
+										"ruleType", violation.ruleType().name())
+						);
 					}
 				}
 				eventPublisher.publishEvent(new PolicyViolationDetectedEvent(

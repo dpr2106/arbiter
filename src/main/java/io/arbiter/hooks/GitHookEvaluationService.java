@@ -1,5 +1,7 @@
 package io.arbiter.hooks;
 
+import io.arbiter.audit.AuditAction;
+import io.arbiter.audit.AuditLedgerService;
 import io.arbiter.lease.ConflictRecord;
 import io.arbiter.lease.DiffHunkParser;
 import io.arbiter.lease.DiffHunkParser.LineRange;
@@ -41,6 +43,7 @@ public class GitHookEvaluationService {
 	private final SecretFirewall secretFirewall;
 	private final LeaseRegistry leaseRegistry;
 	private final PolicyViolationRegistry violationRegistry;
+	private final AuditLedgerService auditLedgerService;
 
 	public GitHookEvaluationService(
 			GitWorktreeService gitWorktreeService,
@@ -48,7 +51,8 @@ public class GitHookEvaluationService {
 			PathAndBudgetPolicyEvaluator pathAndBudgetEvaluator,
 			SecretFirewall secretFirewall,
 			LeaseRegistry leaseRegistry,
-			PolicyViolationRegistry violationRegistry
+			PolicyViolationRegistry violationRegistry,
+			AuditLedgerService auditLedgerService
 	) {
 		this.gitWorktreeService = gitWorktreeService;
 		this.policyLoader = policyLoader;
@@ -56,6 +60,7 @@ public class GitHookEvaluationService {
 		this.secretFirewall = secretFirewall;
 		this.leaseRegistry = leaseRegistry;
 		this.violationRegistry = violationRegistry;
+		this.auditLedgerService = auditLedgerService;
 	}
 
 	public HookEvaluationResult evaluate(HookEvaluationRequest request) {
@@ -106,7 +111,7 @@ public class GitHookEvaluationService {
 			summary = stage.hookName() + " blocked (" + blockingReasons.size() + " reason(s))";
 		}
 
-		return new HookEvaluationResult(
+		HookEvaluationResult result = new HookEvaluationResult(
 				allowed,
 				exitCode,
 				stage,
@@ -114,6 +119,23 @@ public class GitHookEvaluationService {
 				List.copyOf(blockingReasons),
 				List.copyOf(findings)
 		);
+
+		Map<String, Object> auditDetails = new LinkedHashMap<>();
+		auditDetails.put("stage", stage.name());
+		auditDetails.put("summary", summary);
+		auditDetails.put("blockingReasons", blockingReasons);
+		auditDetails.put("findingsCount", findings.size());
+		auditLedgerService.record(
+				effectiveRepoPath,
+				registeredAgent.map(AgentRecord::agentId).orElse(null),
+				"git-hook",
+				allowed ? AuditAction.HOOK_ALLOWED : AuditAction.HOOK_BLOCKED,
+				allowed ? "ALLOWED" : "BLOCKED",
+				stage.hookName(),
+				auditDetails
+		);
+
+		return result;
 	}
 
 	private void evaluatePreCommit(

@@ -370,6 +370,68 @@ public class SecretFirewall {
 		return rawSecret.substring(0, 4) + "***" + rawSecret.substring(rawSecret.length() - 4);
 	}
 
+	/**
+	 * Scrubs any matching credentials, tokens, private key headers, URL passwords,
+	 * or high-entropy secret assignments out of arbitrary text before persistence.
+	 */
+	public static String redactText(String rawText) {
+		if (rawText == null || rawText.isEmpty()) {
+			return rawText;
+		}
+		List<DetectedSecret> matches = new ArrayList<>();
+		Set<String> seen = new LinkedHashSet<>();
+
+		collectStaticRegexMatches(PRIVATE_KEY_PATTERN, 0, "Private key header", "CRITICAL", true, rawText, seen, matches);
+		collectStaticRegexMatches(AWS_ACCESS_KEY_PATTERN, 1, "AWS access key", "CRITICAL", false, rawText, seen, matches);
+		collectStaticRegexMatches(AWS_SECRET_ASSIGN_PATTERN, 2, "AWS secret key", "CRITICAL", false, rawText, seen, matches);
+		collectStaticRegexMatches(GITHUB_TOKEN_PATTERN, 1, "GitHub token", "CRITICAL", false, rawText, seen, matches);
+		collectStaticRegexMatches(STRIPE_KEY_PATTERN, 1, "Stripe API key", "CRITICAL", false, rawText, seen, matches);
+		collectStaticRegexMatches(SLACK_TOKEN_PATTERN, 1, "Slack token", "CRITICAL", false, rawText, seen, matches);
+		collectStaticRegexMatches(URL_CREDENTIAL_PATTERN, 2, "URL credential", "CRITICAL", false, rawText, seen, matches);
+		collectStaticRegexMatches(JWT_PATTERN, 1, "JWT token", "HIGH", false, rawText, seen, matches);
+
+		Matcher assignMatcher = SECRET_ASSIGNMENT_PATTERN.matcher(rawText);
+		while (assignMatcher.find()) {
+			String candidate = assignMatcher.group(3) != null ? assignMatcher.group(3) : assignMatcher.group(4);
+			if (candidate == null || containsKnownSecret(seen, candidate) || candidate.length() < 20) {
+				continue;
+			}
+			if (isFalsePositive(candidate, true)) {
+				continue;
+			}
+			if (shannonEntropy(candidate) >= 4.2) {
+				seen.add(candidate);
+				matches.add(new DetectedSecret("Secret assignment", "HIGH", candidate, false));
+			}
+		}
+
+		return matches.isEmpty() ? rawText : redactLine(rawText, matches);
+	}
+
+	private static void collectStaticRegexMatches(
+			Pattern pattern,
+			int groupIndex,
+			String label,
+			String severity,
+			boolean headerOnly,
+			String text,
+			Set<String> seen,
+			List<DetectedSecret> matches
+	) {
+		Matcher matcher = pattern.matcher(text);
+		while (matcher.find()) {
+			String token = matcher.group(groupIndex);
+			if (token == null || token.isBlank() || seen.contains(token)) {
+				continue;
+			}
+			if (!headerOnly && isFalsePositive(token, false)) {
+				continue;
+			}
+			seen.add(token);
+			matches.add(new DetectedSecret(label, severity, token, headerOnly));
+		}
+	}
+
 	public static double shannonEntropy(String value) {
 		if (value == null || value.isEmpty()) {
 			return 0.0;
