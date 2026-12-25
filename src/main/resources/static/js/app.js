@@ -3,6 +3,9 @@ import { store } from './store.js';
 import { clear, el, truncateHash } from './dom.js';
 import { renderOverview } from './views/overview.js';
 import { renderSafety } from './views/safety.js';
+import { renderMergeQueue } from './views/mergeQueue.js';
+import { renderAudit } from './views/audit.js';
+import { openMcpModal, openReportModal } from './views/modals.js';
 
 function updateTopBar(state) {
   const healthPill = document.getElementById('pill-health');
@@ -88,6 +91,8 @@ function wireNavigation() {
   });
 
   document.getElementById('btn-refresh').addEventListener('click', () => store.refreshAll());
+  document.getElementById('btn-mcp-config').addEventListener('click', () => openMcpModal());
+  document.getElementById('btn-export-report').addEventListener('click', () => openReportModal());
 
   document.querySelectorAll('[data-demo-scenario]').forEach((button) => {
     button.addEventListener('click', async () => {
@@ -156,6 +161,10 @@ function render(state) {
     renderOverview(document.getElementById('view-overview'), state);
   } else if (state.activeTab === 'safety') {
     renderSafety(document.getElementById('view-safety'), state);
+  } else if (state.activeTab === 'merge') {
+    renderMergeQueue(document.getElementById('view-merge'), state);
+  } else if (state.activeTab === 'audit') {
+    renderAudit(document.getElementById('view-audit'), state);
   }
 }
 
