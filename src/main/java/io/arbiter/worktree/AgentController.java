@@ -76,6 +76,11 @@ public class AgentController {
 		return agentRunnerService.resumeAgent(agentId);
 	}
 
+	@PostMapping("/agents/{agentId}/complete")
+	public AgentRecord completeAgent(@PathVariable String agentId) {
+		return agentRunnerService.completeAgent(agentId);
+	}
+
 	@GetMapping("/agents/{agentId}/logs")
 	public List<LogEntry> getAgentLogs(
 			@PathVariable String agentId,

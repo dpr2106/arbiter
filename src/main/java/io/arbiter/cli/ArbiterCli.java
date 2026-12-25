@@ -1,5 +1,11 @@
 package io.arbiter.cli;
 
+import io.arbiter.cli.commands.AgentsCommand;
+import io.arbiter.cli.commands.ConflictsCommand;
+import io.arbiter.cli.commands.HooksCommand;
+import io.arbiter.cli.commands.InitCommand;
+import io.arbiter.cli.commands.StatusCommand;
+import io.arbiter.cli.commands.ViolationsCommand;
 import java.io.PrintStream;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,7 +46,21 @@ public final class ArbiterCli {
 	}
 
 	public static ArbiterCli createDefault() {
-		return new ArbiterCli(List.of());
+		return createDefault(System::getenv);
+	}
+
+	public static ArbiterCli createDefault(UnaryOperator<String> envLookup) {
+		return new ArbiterCli(
+				List.of(
+						new StatusCommand(),
+						new InitCommand(),
+						new AgentsCommand(),
+						new ConflictsCommand(),
+						new ViolationsCommand(),
+						new HooksCommand()
+				),
+				envLookup
+		);
 	}
 
 	/**
