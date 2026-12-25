@@ -144,6 +144,7 @@ public class ArbiterPolicyLoader {
 		Map<String, Object> secretMap = extractSubMap(root, "secretfirewall");
 		Map<String, Object> loopMap = extractSubMap(root, "loopbreaker");
 		Map<String, Object> protectedMap = extractSubMap(root, "protected");
+		Map<String, Object> mergeQueueMap = extractSubMap(root, "mergequeue");
 
 		ArbiterPolicyConfig defaults = ArbiterPolicyConfig.defaults();
 
@@ -247,6 +248,31 @@ public class ArbiterPolicyLoader {
 				val -> toPolicyAction(val, "loopAction")
 		);
 
+		String verifyCommand = firstPresent(
+				root, "verifycommand",
+				mergeQueueMap, "verifycommand",
+				defaults.mergeQueue().verifyCommand(),
+				val -> toOptionalString(val, "mergeQueue.verifyCommand")
+		);
+		int verifyTimeoutSeconds = firstPresent(
+				root, "verifytimeoutseconds",
+				mergeQueueMap, "verifytimeoutseconds",
+				defaults.mergeQueue().verifyTimeoutSeconds(),
+				val -> toPositiveInt(val, "mergeQueue.verifyTimeoutSeconds")
+		);
+		int maxBatchSize = firstPresent(
+				root, "maxbatchsize",
+				mergeQueueMap, "maxbatchsize",
+				defaults.mergeQueue().maxBatchSize(),
+				val -> toPositiveInt(val, "mergeQueue.maxBatchSize")
+		);
+		boolean requireCleanPolicies = firstPresent(
+				root, "requirecleanpolicies",
+				mergeQueueMap, "requirecleanpolicies",
+				defaults.mergeQueue().requireCleanPolicies(),
+				val -> toBoolean(val, "mergeQueue.requireCleanPolicies")
+		);
+
 		return new ArbiterPolicyConfig(
 				protectedPaths,
 				protectedPathAction,
@@ -263,7 +289,13 @@ public class ArbiterPolicyLoader {
 				loopWindowSeconds,
 				maxOscillations,
 				maxRapidEditsSameFile,
-				loopAction
+				loopAction,
+				new MergeQueuePolicyConfig(
+						verifyCommand,
+						verifyTimeoutSeconds,
+						maxBatchSize,
+						requireCleanPolicies
+				)
 		);
 	}
 
@@ -413,6 +445,17 @@ public class ArbiterPolicyLoader {
 			return b;
 		}
 		throw new WorktreeException(HttpStatus.BAD_REQUEST, fieldName + " must be a boolean");
+	}
+
+	private static String toOptionalString(Object value, String fieldName) {
+		if (value == null) {
+			return null;
+		}
+		if (!(value instanceof String str)) {
+			throw new WorktreeException(HttpStatus.BAD_REQUEST, fieldName + " must be a string");
+		}
+		String trimmed = str.trim();
+		return trimmed.isEmpty() ? null : trimmed;
 	}
 
 	@FunctionalInterface

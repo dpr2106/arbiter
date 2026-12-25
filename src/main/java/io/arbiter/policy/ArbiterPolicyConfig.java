@@ -23,7 +23,8 @@ public record ArbiterPolicyConfig(
 		int loopWindowSeconds,
 		int maxOscillations,
 		int maxRapidEditsSameFile,
-		PolicyAction loopAction
+		PolicyAction loopAction,
+		MergeQueuePolicyConfig mergeQueue
 ) {
 
 	public static final List<String> DEFAULT_PROTECTED_PATHS = List.of(
@@ -45,6 +46,49 @@ public record ArbiterPolicyConfig(
 		secretAllowlistPatterns = secretAllowlistPatterns == null ? List.of() : List.copyOf(secretAllowlistPatterns);
 		secretAction = Objects.requireNonNullElse(secretAction, PolicyAction.FREEZE);
 		loopAction = Objects.requireNonNullElse(loopAction, PolicyAction.FREEZE);
+		mergeQueue = mergeQueue == null ? MergeQueuePolicyConfig.defaults() : mergeQueue;
+	}
+
+	/**
+	 * Backward-compatible 16-argument constructor for existing callers and tests.
+	 */
+	public ArbiterPolicyConfig(
+			List<String> protectedPaths,
+			PolicyAction protectedPathAction,
+			int maxFilesPerAgent,
+			int maxChangedLinesPerAgent,
+			int maxChangedLinesPerFile,
+			PolicyAction diffBudgetAction,
+			boolean secretFirewallEnabled,
+			double minEntropyThreshold,
+			int minSecretTokenLength,
+			List<String> secretAllowlistPatterns,
+			PolicyAction secretAction,
+			boolean loopBreakerEnabled,
+			int loopWindowSeconds,
+			int maxOscillations,
+			int maxRapidEditsSameFile,
+			PolicyAction loopAction
+	) {
+		this(
+				protectedPaths,
+				protectedPathAction,
+				maxFilesPerAgent,
+				maxChangedLinesPerAgent,
+				maxChangedLinesPerFile,
+				diffBudgetAction,
+				secretFirewallEnabled,
+				minEntropyThreshold,
+				minSecretTokenLength,
+				secretAllowlistPatterns,
+				secretAction,
+				loopBreakerEnabled,
+				loopWindowSeconds,
+				maxOscillations,
+				maxRapidEditsSameFile,
+				loopAction,
+				MergeQueuePolicyConfig.defaults()
+		);
 	}
 
 	public static ArbiterPolicyConfig defaults() {
@@ -64,7 +108,8 @@ public record ArbiterPolicyConfig(
 				120,
 				2,
 				8,
-				PolicyAction.FREEZE
+				PolicyAction.FREEZE,
+				MergeQueuePolicyConfig.defaults()
 		);
 	}
 
