@@ -1,0 +1,13 @@
+.git
+.github
+.arbiter
+target
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.iml
+.idea
+.vscode
+.DS_Store
+Thumbs.db
