@@ -702,17 +702,22 @@ public class LeaseRegistry implements ApplicationRunner {
 			throw new WorktreeException(HttpStatus.BAD_REQUEST, "repoPath is required");
 		}
 		String trimmed = rawRepoPath.trim();
+		String slashTrimmed = trimmed.replace('\\', '/');
 		String normalized;
-		try {
-			Path path = Path.of(trimmed);
-			if (Files.exists(path)) {
-				path = path.toRealPath();
-			} else {
-				path = path.toAbsolutePath().normalize();
+		if (!IS_WINDOWS && WINDOWS_DRIVE_PATTERN.matcher(slashTrimmed).matches()) {
+			normalized = normalizeLogicalDrivePath(slashTrimmed);
+		} else {
+			try {
+				Path path = Path.of(trimmed);
+				if (Files.exists(path)) {
+					path = path.toRealPath();
+				} else {
+					path = path.toAbsolutePath().normalize();
+				}
+				normalized = path.toString().replace('\\', '/');
+			} catch (InvalidPathException | IOException ex) {
+				throw new WorktreeException(HttpStatus.BAD_REQUEST, "Invalid repoPath: " + rawRepoPath, ex);
 			}
-			normalized = path.toString().replace('\\', '/');
-		} catch (InvalidPathException | IOException ex) {
-			throw new WorktreeException(HttpStatus.BAD_REQUEST, "Invalid repoPath: " + rawRepoPath, ex);
 		}
 
 		normalized = stripTrailingSlashes(normalized);
@@ -745,10 +750,14 @@ public class LeaseRegistry implements ApplicationRunner {
 		boolean looksAbsolute = candidate.startsWith("/") || WINDOWS_DRIVE_PATTERN.matcher(candidate).matches();
 		if (looksAbsolute) {
 			String absNormalized;
-			try {
-				absNormalized = Path.of(candidate).toAbsolutePath().normalize().toString().replace('\\', '/');
-			} catch (InvalidPathException ex) {
-				throw new WorktreeException(HttpStatus.BAD_REQUEST, "Invalid filePath: " + rawFilePath, ex);
+			if (!IS_WINDOWS && WINDOWS_DRIVE_PATTERN.matcher(candidate).matches()) {
+				absNormalized = normalizeLogicalDrivePath(candidate);
+			} else {
+				try {
+					absNormalized = Path.of(candidate).toAbsolutePath().normalize().toString().replace('\\', '/');
+				} catch (InvalidPathException ex) {
+					throw new WorktreeException(HttpStatus.BAD_REQUEST, "Invalid filePath: " + rawFilePath, ex);
+				}
 			}
 			absNormalized = stripTrailingSlashes(absNormalized);
 			String absKey = shouldLowercasePath(absNormalized) ? absNormalized.toLowerCase(Locale.ROOT) : absNormalized;
@@ -1064,6 +1073,25 @@ public class LeaseRegistry implements ApplicationRunner {
 
 	private static boolean shouldLowercasePath(String path) {
 		return IS_WINDOWS || WINDOWS_DRIVE_PATTERN.matcher(path).matches();
+	}
+
+	static String normalizeLogicalDrivePath(String slashPath) {
+		String drive = slashPath.substring(0, 2);
+		String remainder = slashPath.length() > 3 ? slashPath.substring(3) : "";
+		List<String> segments = new ArrayList<>();
+		for (String segment : remainder.split("/")) {
+			if (segment.isEmpty() || ".".equals(segment)) {
+				continue;
+			}
+			if ("..".equals(segment)) {
+				if (!segments.isEmpty()) {
+					segments.removeLast();
+				}
+				continue;
+			}
+			segments.add(segment);
+		}
+		return segments.isEmpty() ? drive + "/" : drive + "/" + String.join("/", segments);
 	}
 
 	private static String stripTrailingSlashes(String path) {

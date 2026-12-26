@@ -164,6 +164,13 @@ class LeaseRegistryTest {
 		assertThat(registry.listLeases()).hasSize(1);
 	}
 
+	@Test
+	void normalizesLogicalDrivePathsWithDotSegmentsAndTrailingSlashes() {
+		assertThat(LeaseRegistry.normalizeLogicalDrivePath("C:/foo/./bar/../repo/")).isEqualTo("C:/foo/repo");
+		assertThat(LeaseRegistry.normalizeLogicalDrivePath("C:/../../repo")).isEqualTo("C:/repo");
+		assertThat(LeaseRegistry.normalizeLogicalDrivePath("c:/")).isEqualTo("c:/");
+	}
+
 	private void insertActiveAgent(String agentId, String repoPath) {
 		jdbcTemplate.update(
 				"INSERT INTO agents (agent_id, repo_path, branch_name, worktree_path, status, created_at) VALUES (?, ?, ?, ?, 'ACTIVE', '2026-01-01T00:00:00Z')",
