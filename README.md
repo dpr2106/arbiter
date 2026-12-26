@@ -2,13 +2,18 @@
 
 **Local-first Multi-Agent Workspace & Conflict Arbiter** for parallel AI coding agents (`Claude Code`, `Cursor`, `Gemini CLI`, `Codex`) — built with **Java 25 Virtual Threads**, **Spring Boot 4.2.1**, and embedded **SQLite WAL**.
 
-<!-- DEMO_MEDIA_SLOT: Insert Control Room live SSE / merge-bisection GIF or screenshot here in Phase 12 -->
+<p align="center">
+  <img src="docs/media/arbiter-demo.gif" alt="Arbiter Control Room workflow demo" width="880" />
+</p>
+<p align="center">
+  <em>Worktree isolation, 3-tier semantic conflict detection, redacted secret firewall, and O(log N) speculative merge bisection running locally on Java 25.</em>
+</p>
 
 When multiple autonomous coding agents edit a repository concurrently, naive shared checkouts suffer dirty working-tree corruption, silent semantic breakage across files, leaked credentials, infinite `A -> B -> A` edit loops, and broken partial merges. **Arbiter** runs a deterministic local control plane that isolates every agent in its own Git worktree, detects line-level and cross-file semantic collisions in real time, enforces YAML policy & secret-redaction guardrails over MCP and Git hooks, isolates broken branches via speculative O(log N) merge bisection, and seals every action into a SHA-256 hash-chained audit ledger.
 
 - **Zero LLM API Keys Required:** Works 100% locally offline with built-in multi-agent conflict, policy, and merge-bisection simulators.
 - **Zero External Build Toolchains or CDNs:** Single Spring Boot JAR embeds the daemon, fast-path CLI, native MCP server, and XSS-safe ES-module Control Room UI.
-- **Verified Engineering Baseline:** `139` passing JUnit 5 tests (`62` test classes, `139` main Java classes across `15` packages), hardened for Windows paths, concurrency races, YAML bombs, multi-secret redaction, and offline UI hygiene.
+- **Verified Engineering Baseline:** `140` passing JUnit 5 tests (`62` test classes, `139` main Java classes across `15` packages), hardened for Windows paths, concurrency races, YAML bombs, multi-secret redaction, and offline UI hygiene.
 
 ---
 
@@ -224,7 +229,7 @@ mergeQueue:
 
 ## Verification & Development
 
-Run the complete unit and integration test suite (`139` tests across `62` test classes):
+Run the complete unit and integration test suite (`140` tests across `62` test classes):
 
 ```cmd
 set JAVA_HOME=C:\Program Files\Java\jdk-25.0.2
