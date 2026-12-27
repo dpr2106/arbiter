@@ -296,10 +296,10 @@ public class DemoSimulatorService {
 			try {
 				ctx.log("Updating AuthService.authenticate(String, String) -> 3 params (boolean mfaVerified)");
 				Path authFile = Path.of(alpha.worktreePath()).resolve("AuthService.java");
-				String content = Files.readString(authFile).replace(
-						"public boolean authenticate(String user, String pass) {\n        return user != null && !user.isBlank() && pass != null;",
-						"public boolean authenticate(String user, String pass, boolean mfaVerified) {\n        return mfaVerified && user != null && !user.isBlank() && pass != null;"
-				);
+			String content = Files.readString(authFile).replace("\r\n", "\n").replace(
+					"public boolean authenticate(String user, String pass) {\n        return user != null && !user.isBlank() && pass != null;",
+					"public boolean authenticate(String user, String pass, boolean mfaVerified) {\n        return mfaVerified && user != null && !user.isBlank() && pass != null;"
+			);
 				Files.writeString(authFile, content);
 				worktreeWatcherService.triggerScan();
 				ctx.log("AuthService.authenticate signature change recorded; remaining ACTIVE");
@@ -651,6 +651,7 @@ public class DemoSimulatorService {
 		try {
 			Files.createDirectories(sandboxDir.resolve("src"));
 			runSandboxGit("init", "-b", "main");
+			runSandboxGit("config", "core.autocrlf", "false");
 			runSandboxGit("config", "user.email", "demo@arbiter.local");
 			runSandboxGit("config", "user.name", "Arbiter Demo");
 
@@ -685,6 +686,7 @@ public class DemoSimulatorService {
 		try {
 			Files.createDirectories(sandboxDir);
 			runSandboxGit("init");
+			runSandboxGit("config", "core.autocrlf", "false");
 			runSandboxGit("config", "user.email", "demo@arbiter.local");
 			runSandboxGit("config", "user.name", "Arbiter Demo");
 

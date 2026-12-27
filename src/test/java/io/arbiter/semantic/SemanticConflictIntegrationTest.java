@@ -349,9 +349,9 @@ class SemanticConflictIntegrationTest {
 	}
 
 	private List<ConflictRecord> getConflictsForRepo(String repoPath, String status, String type) throws Exception {
-		String normalizedRepo = repoPath.replace('\\', '/').toLowerCase();
+		String normalizedRepo = io.arbiter.lease.LeaseRegistry.normalizeRepoPath(repoPath);
 		return getConflicts(status, type).stream()
-				.filter(c -> c.repoPath() != null && c.repoPath().replace('\\', '/').equalsIgnoreCase(normalizedRepo))
+				.filter(c -> c.repoPath() != null && c.repoPath().equalsIgnoreCase(normalizedRepo))
 				.toList();
 	}
 

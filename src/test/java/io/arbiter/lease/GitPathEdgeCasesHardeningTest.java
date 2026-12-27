@@ -174,12 +174,12 @@ class GitPathEdgeCasesHardeningTest {
 	}
 
 	private List<ConflictRecord> getOpenConflictsForRepo(Path repo) throws Exception {
-		String normRepo = repo.toString().replace('\\', '/');
+		String normRepo = LeaseRegistry.normalizeRepoPath(repo.toString());
 		HttpResponse<String> resp = get("/api/conflicts?status=OPEN");
 		assertThat(resp.statusCode()).isEqualTo(200);
 		List<ConflictRecord> all = objectMapper.readValue(resp.body(), new TypeReference<List<ConflictRecord>>() {});
 		return all.stream()
-				.filter(c -> c.repoPath() != null && c.repoPath().replace('\\', '/').equalsIgnoreCase(normRepo))
+				.filter(c -> c.repoPath() != null && c.repoPath().equalsIgnoreCase(normRepo))
 				.toList();
 	}
 

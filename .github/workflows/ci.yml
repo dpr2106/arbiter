@@ -34,6 +34,9 @@ jobs:
         shell: bash
         run: |
           git --version
+          git config --global core.autocrlf false
+          git config --global user.name "Arbiter CI"
+          git config --global user.email "ci@arbiter.local"
           bash -n scripts/arbiter
           bash -n scripts/install.sh
           chmod +x mvnw scripts/arbiter scripts/install.sh

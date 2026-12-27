@@ -117,7 +117,7 @@ class GitHooksIntegrationTest {
 			)));
 			assertThat(wtInstallResp.statusCode()).isEqualTo(200);
 			HookInstallResult wtResult = objectMapper.readValue(wtInstallResp.body(), HookInstallResult.class);
-			assertThat(Path.of(wtResult.hooksDir()).normalize()).isEqualTo(hooksDir.toAbsolutePath().normalize());
+			assertThat(Path.of(wtResult.hooksDir()).toRealPath()).isEqualTo(hooksDir.toRealPath());
 		} finally {
 			deleteAgent("hook-wt-agent");
 		}
