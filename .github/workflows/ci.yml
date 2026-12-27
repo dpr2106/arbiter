@@ -135,4 +135,4 @@ jobs:
           rm -f checksums.txt
           sha256sum arbiter-* > checksums.txt
           sha256sum -c checksums.txt
-          gh release create "${GITHUB_REF_NAME}" --title "Arbiter ${GITHUB_REF_NAME}" --generate-notes arbiter-* checksums.txt
+          gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --title "Arbiter ${GITHUB_REF_NAME}" --generate-notes arbiter-* checksums.txt
