@@ -8,6 +8,12 @@
   <link rel="stylesheet" href="/css/arbiter.css">
 </head>
 <body>
+  <div class="bg-stage" aria-hidden="true">
+    <div class="bg-orb bg-orb-a"></div>
+    <div class="bg-orb bg-orb-b"></div>
+    <canvas id="bg-fx-canvas"></canvas>
+  </div>
+
   <header class="topbar">
     <div class="brand">
       <svg class="brand-logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
@@ -39,6 +45,7 @@
     </div>
 
     <div class="topbar-actions">
+      <button id="btn-style-cycle" type="button" class="btn btn-style" title="Switch UI Design System (t)">Style: Obsidian Glass</button>
       <button id="btn-refresh" type="button" class="btn">Refresh</button>
       <button id="btn-mcp-config" type="button" class="btn">MCP Config</button>
       <button id="btn-export-report" type="button" class="btn btn-primary">Export Report</button>
@@ -75,6 +82,7 @@
     <footer class="shortcut-footer" aria-label="Keyboard Shortcuts">
       <div class="shortcut-legend">
         <span class="shortcut-item"><kbd class="kbd">1</kbd>&ndash;<kbd class="kbd">4</kbd> Tabs</span>
+        <span class="shortcut-item"><kbd class="kbd">t</kbd> Style</span>
         <span class="shortcut-item"><kbd class="kbd">r</kbd> Refresh</span>
         <span class="shortcut-item"><kbd class="kbd">Esc</kbd> Close Modal</span>
       </div>
