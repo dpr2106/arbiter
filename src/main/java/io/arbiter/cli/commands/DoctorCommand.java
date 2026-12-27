@@ -278,18 +278,24 @@ public final class DoctorCommand implements CliCommand {
 					managed++;
 				}
 			}
+			List<String> toolConfigs = ToolConfigManager.detectConfiguredTools(repoRoot);
+			String toolSuffix = toolConfigs.isEmpty()
+					? "; tool hooks: none (run `arbiter init --all`)"
+					: "; tool hooks: " + String.join(", ", toolConfigs);
+
 			if (total > 0 && managed == total) {
 				checks.add(new DiagnosticCheck(
 						"Git Hooks",
 						"PASS",
-						"All " + total + " Arbiter hooks installed in " + hookStatus.path("hooksDir").asText("-")
+						"All " + total + " Arbiter hooks installed in "
+								+ hookStatus.path("hooksDir").asText("-") + toolSuffix
 				));
 			} else {
 				checks.add(new DiagnosticCheck(
 						"Git Hooks",
 						"WARN",
 						managed + "/" + total + " Arbiter hooks installed — run `arbiter hooks install --repo \""
-								+ repoRoot + "\"`"
+								+ repoRoot + "\"`" + toolSuffix
 				));
 			}
 		} catch (Exception ex) {

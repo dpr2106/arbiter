@@ -9,14 +9,18 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import tools.jackson.databind.JsonNode;
 
 /**
  * Scaffolds a documented starter {@code arbiter.yml} policy config in a repository and
- * optionally installs Arbiter Git hooks via the running daemon.
+ * optionally installs Arbiter Git hooks and AI coding-tool integrations ({@code Claude Code},
+ * {@code Codex}, {@code Cursor}, {@code Gemini CLI}).
  */
 public final class InitCommand implements ArbiterCli.FlagAwareCommand {
 
@@ -67,17 +71,17 @@ public final class InitCommand implements ArbiterCli.FlagAwareCommand {
 
 	@Override
 	public String description() {
-		return "Scaffold starter arbiter.yml policy file and optionally install Git hooks";
+		return "Scaffold arbiter.yml policy and wire Git hooks + AI coding tools (Claude Code, Codex, Cursor, Gemini)";
 	}
 
 	@Override
 	public String usage() {
-		return "arbiter init [--repo <path>] [--install-hooks] [--force]";
+		return "arbiter init [--repo <path>] [--all] [--install-hooks] [--tools] [--claude] [--codex] [--cursor] [--gemini] [--force]";
 	}
 
 	@Override
 	public Set<String> booleanFlags() {
-		return Set.of("install-hooks", "force");
+		return Set.of("install-hooks", "force", "tools", "claude", "codex", "cursor", "gemini", "all");
 	}
 
 	@Override
@@ -85,18 +89,44 @@ public final class InitCommand implements ArbiterCli.FlagAwareCommand {
 		Path repoDir = CliSupport.resolveExistingDir(args.optional("repo"));
 		Path policyFile = repoDir.resolve("arbiter.yml");
 		boolean force = args.hasFlag("force");
+		boolean allFlag = args.hasFlag("all");
+		boolean installHooks = allFlag || args.hasFlag("install-hooks");
+		boolean allTools = allFlag || args.hasFlag("tools");
 
-		if (Files.exists(policyFile) && !force) {
+		Set<String> toolTargets = new LinkedHashSet<>();
+		if (allTools || args.hasFlag("claude")) {
+			toolTargets.add("claude");
+			toolTargets.add("mcp");
+		}
+		if (allTools || args.hasFlag("codex")) {
+			toolTargets.add("codex");
+		}
+		if (allTools || args.hasFlag("cursor")) {
+			toolTargets.add("cursor");
+		}
+		if (allTools || args.hasFlag("gemini")) {
+			toolTargets.add("mcp");
+		}
+		boolean anyIntegrationRequested = installHooks || !toolTargets.isEmpty();
+
+		boolean wrotePolicy = false;
+		if (Files.exists(policyFile) && !force && !anyIntegrationRequested) {
 			throw new CliException(
 					CliExitCodes.ERROR,
 					"arbiter.yml already exists at " + policyFile + " (re-run with --force to overwrite)"
 			);
 		}
+		if (!Files.exists(policyFile) || force) {
+			Files.writeString(policyFile, STARTER_POLICY_YAML, StandardCharsets.UTF_8);
+			wrotePolicy = true;
+		}
 
-		Files.writeString(policyFile, STARTER_POLICY_YAML, StandardCharsets.UTF_8);
+		List<String> updatedToolFiles = toolTargets.isEmpty()
+				? List.of()
+				: ToolConfigManager.install(repoDir, ctx.daemonUrl(), toolTargets);
 
 		JsonNode hookInstallResult = null;
-		if (args.hasFlag("install-hooks")) {
+		if (installHooks) {
 			hookInstallResult = ctx.apiClient().readTree(ctx.apiClient().postJson(
 					"/api/hooks/install",
 					Map.of("repoPath", repoDir.toString(), "daemonUrl", ctx.daemonUrl())
@@ -108,6 +138,10 @@ public final class InitCommand implements ArbiterCli.FlagAwareCommand {
 			out.put("initialized", true);
 			out.put("repoPath", repoDir.toString());
 			out.put("policyPath", policyFile.toString());
+			out.put("policyWritten", wrotePolicy);
+			if (!updatedToolFiles.isEmpty()) {
+				out.put("toolConfigs", updatedToolFiles);
+			}
 			if (hookInstallResult != null) {
 				out.put("hooks", hookInstallResult);
 			}
@@ -115,7 +149,14 @@ public final class InitCommand implements ArbiterCli.FlagAwareCommand {
 			return CliExitCodes.OK;
 		}
 
-		ctx.output().info("Initialized starter policy file: " + policyFile);
+		if (wrotePolicy) {
+			ctx.output().info("Initialized starter policy file: " + policyFile);
+		} else {
+			ctx.output().info("Using existing policy file: " + policyFile);
+		}
+		if (!updatedToolFiles.isEmpty()) {
+			ctx.output().info("Wired AI coding tool configs: " + String.join(", ", updatedToolFiles));
+		}
 		if (hookInstallResult != null) {
 			ctx.output().info("Installed Git hooks in: " + hookInstallResult.path("hooksDir").asText("-"));
 		}

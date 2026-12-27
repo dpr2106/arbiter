@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'
   pull_request:
 
 permissions:
@@ -11,7 +13,12 @@ permissions:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -23,24 +30,102 @@ jobs:
           java-version: '25'
           cache: maven
 
-      - name: Verify Git 2.38+ and launcher shell syntax
+      - name: Verify Git 2.38+ and launcher scripts
+        shell: bash
         run: |
           git --version
           bash -n scripts/arbiter
-          chmod +x mvnw scripts/arbiter
+          bash -n scripts/install.sh
+          chmod +x mvnw scripts/arbiter scripts/install.sh
 
-      - name: Run unit and integration test suite
+      - name: Run full JUnit 5 test suite
         run: ./mvnw test -B
 
       - name: Package executable Spring Boot JAR
         run: ./mvnw package -DskipTests -B
 
-      - name: Upload packaged Arbiter JAR
+      - name: Assemble portable self-contained Arbiter bundle (jlink + JAR)
+        shell: bash
+        run: |
+          rm -rf dist release-out smoke-unpack
+          mkdir -p dist/lib dist/scripts release-out smoke-unpack
+          JAR_FILE=$(ls target/arbiter-*.jar | grep -v '\.original$' | head -n1)
+          cp "$JAR_FILE" dist/lib/
+          cp scripts/arbiter scripts/arbiter.cmd dist/scripts/
+          cp LICENSE README.md dist/
+          chmod +x dist/scripts/arbiter
+
+          jlink \
+            --add-modules java.base,java.compiler,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.scripting,java.security.jgss,java.security.sasl,java.sql.rowset,java.xml,jdk.crypto.ec,jdk.jfr,jdk.unsupported,jdk.zipfs \
+            --strip-debug \
+            --no-man-pages \
+            --no-header-files \
+            --compress=zip-6 \
+            --output dist/runtime
+
+          ASSET_NAME="arbiter-${{ runner.os }}-${{ runner.arch }}"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            "$SYSTEMROOT/System32/tar.exe" -a -cf "release-out/${ASSET_NAME}.zip" -C dist .
+          else
+            COPYFILE_DISABLE=1 tar -czf "release-out/${ASSET_NAME}.tar.gz" -C dist .
+          fi
+
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            cp "$JAR_FILE" "release-out/"
+          fi
+
+          (
+            cd release-out
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum * > checksums.txt
+            else
+              shasum -a 256 * > checksums.txt
+            fi
+            cat checksums.txt
+          )
+
+      - name: Verify zero-JDK portable bundle and real Claude Code + Codex CLIs
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            "$SYSTEMROOT/System32/tar.exe" -xf release-out/arbiter-*.zip -C smoke-unpack
+          else
+            tar -xzf release-out/arbiter-*.tar.gz -C smoke-unpack
+          fi
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/tools" @anthropic-ai/claude-code @openai/codex || true
+          export CLAUDE_BIN="$RUNNER_TEMP/tools/node_modules/.bin/claude"
+          export CODEX_BIN="$RUNNER_TEMP/tools/node_modules/@openai/codex/bin/codex.js"
+          node scripts/package-smoke-test.mjs smoke-unpack
+
+      - name: Upload portable bundle artifact
         uses: actions/upload-artifact@v4
         with:
-          name: arbiter-jar
-          path: |
-            target/arbiter-*.jar
-            !target/*.jar.original
+          name: arbiter-bundle-${{ runner.os }}-${{ runner.arch }}
+          path: release-out/
           if-no-files-found: error
           retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-and-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download all OS bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: arbiter-bundle-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Verify checksums and publish GitHub Release
+        shell: bash
+        run: |
+          cd release-assets
+          rm -f checksums.txt
+          sha256sum arbiter-* > checksums.txt
+          sha256sum -c checksums.txt
+          gh release create "${GITHUB_REF_NAME}" --title "Arbiter ${GITHUB_REF_NAME}" --generate-notes arbiter-* checksums.txt

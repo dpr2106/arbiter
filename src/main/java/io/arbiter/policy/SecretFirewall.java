@@ -135,6 +135,34 @@ public class SecretFirewall {
 		return List.copyOf(findings);
 	}
 
+	/**
+	 * Scans an in-memory text payload (such as a pre-write AI coding tool edit) using the active
+	 * Secret Firewall rules before any bytes touch disk.
+	 */
+	public List<PolicyFinding> scanRawContent(
+			String agentId,
+			String repoPath,
+			String filePath,
+			String content,
+			ArbiterPolicyConfig config
+	) {
+		if (config == null || !config.secretFirewallEnabled() || content == null || content.isBlank()) {
+			return List.of();
+		}
+		String normRepo = LeaseRegistry.normalizeRepoPath(repoPath);
+		String safePath = (filePath == null || filePath.isBlank()) ? "tool-payload.txt" : filePath;
+		String displayFile = LeaseRegistry.normalizeFilePath(normRepo, safePath);
+		String fileKey = LeaseRegistry.normalizeFileKey(normRepo, displayFile);
+		List<Pattern> allowlist = compileAllowlist(config.secretAllowlistPatterns());
+		List<PolicyFinding> findings = new ArrayList<>();
+		String normalized = content.replace("\r\n", "\n").replace('\r', '\n');
+		String[] lines = normalized.split("\n", -1);
+		for (int i = 0; i < lines.length; i++) {
+			scanLine(agentId, normRepo, displayFile, fileKey, i + 1, lines[i], config, allowlist, findings);
+		}
+		return List.copyOf(findings);
+	}
+
 	private void scanUntrackedFile(
 			String agentId,
 			String normRepo,

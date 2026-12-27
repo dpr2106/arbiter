@@ -4,18 +4,25 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 
+find_jar() {
+    for dir in "$REPO_ROOT/lib" "$REPO_ROOT/target"; do
+        [ -d "$dir" ] || continue
+        for candidate in "$dir"/arbiter-*.jar; do
+            [ -f "$candidate" ] || continue
+            case "$candidate" in
+                *.jar.original|*.original) continue ;;
+            esac
+            printf '%s\n' "$candidate"
+            return 0
+        done
+    done
+    return 1
+}
+
 if [ -n "${ARBITER_JAR:-}" ]; then
     JAR_PATH="$ARBITER_JAR"
 else
-    JAR_PATH=""
-    for candidate in "$REPO_ROOT"/target/arbiter-*.jar; do
-        [ -f "$candidate" ] || continue
-        case "$candidate" in
-            *.jar.original|*.original) continue ;;
-        esac
-        JAR_PATH="$candidate"
-        break
-    done
+    JAR_PATH=$(find_jar || true)
 fi
 
 if [ -z "$JAR_PATH" ] || [ ! -f "$JAR_PATH" ]; then
@@ -24,7 +31,9 @@ if [ -z "$JAR_PATH" ] || [ ! -f "$JAR_PATH" ]; then
     exit 1
 fi
 
-if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+if [ -x "$REPO_ROOT/runtime/bin/java" ]; then
+    JAVA_BIN="$REPO_ROOT/runtime/bin/java"
+elif [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
     JAVA_BIN="$JAVA_HOME/bin/java"
 else
     JAVA_BIN="java"

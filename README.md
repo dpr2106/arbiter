@@ -5,9 +5,9 @@
 **Local-first Control Plane for Parallel AI Coding Agents**
 
 [![CI](https://github.com/dpr2106/arbiter/actions/workflows/ci.yml/badge.svg)](https://github.com/dpr2106/arbiter/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/dpr2106/arbiter?color=10B981&label=Release)](https://github.com/dpr2106/arbiter/releases/tag/v1.0.0)
+[![Release](https://img.shields.io/github/v/release/dpr2106/arbiter?color=10B981&label=Release)](https://github.com/dpr2106/arbiter/releases/latest)
 [![Java 25](https://img.shields.io/badge/Java-25%20Virtual%20Threads-3B82F6)](#architecture)
-[![Tests](https://img.shields.io/badge/Tests-140%20Passing-10B981)](#verification--development)
+[![Tests](https://img.shields.io/badge/Tests-143%20Passing-10B981)](#verification--development)
 [![License: MIT](https://img.shields.io/badge/License-MIT-E6EDF3.svg)](LICENSE)
 
 <br />
@@ -113,14 +113,29 @@ See [DECISIONS.md](DECISIONS.md) for architecture decision records covering Git 
 
 ## 30-Second Quickstart
 
-**Prerequisites:** Java `25+` and Git `2.38+` (for `git merge-tree --write-tree`).
+**Prerequisite:** Git `2.38+` (for `git merge-tree --write-tree`). Portable release archives bundle a trimmed Java 25 runtime via `jlink` — **no separate JDK installation required**.
 
-### Option 1: Run the Prebuilt `v1.0.0` JAR (No Build Needed)
+### Option 1: One-Line Portable Install (Zero External Java Needed)
 
-Download `arbiter-0.0.1-SNAPSHOT.jar` from the [`v1.0.0` Release](https://github.com/dpr2106/arbiter/releases/tag/v1.0.0) and run:
+**macOS / Linux:**
 
 ```sh
-java -jar arbiter-0.0.1-SNAPSHOT.jar
+curl -fsSL https://raw.githubusercontent.com/dpr2106/arbiter/main/scripts/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/dpr2106/arbiter/main/scripts/install.ps1 | iex
+```
+
+Start the daemon and wire **Claude Code, Codex, Cursor, Gemini CLI, Git hooks, and `arbiter.yml`** in one command:
+
+```sh
+arbiter serve
+# In your repository:
+arbiter init --all
+arbiter doctor
 ```
 
 Open **`http://127.0.0.1:8080`** and click **`Merge Bisection (4 Agents)`** in the demo bar (zero API keys required).
@@ -132,7 +147,7 @@ docker build -t arbiter:local .
 docker run --rm -p 8080:8080 arbiter:local
 ```
 
-### Option 3: Build & Run from Source
+### Option 3: Build & Run from Source (JDK 25+)
 
 ```sh
 # macOS / Linux
@@ -163,7 +178,7 @@ Trigger the 4-agent merge bisection scenario from a second terminal:
 |---|---|---|
 | **Worktree Isolation & Snapshots** | Isolates each agent in `.arbiter/worktrees/<agentId>` (`arbiter/<agentId>`) with non-destructive commit-tree checkpoints (`refs/arbiter/snapshots/...`) before rollbacks. | `/api/agents`, `/api/agents/{id}/snapshots` |
 | **3-Tier Semantic Conflict Engine** | Detects overlapping hunks (`LINE_HUNK`), edits to the same method/function (`SAME_SYMBOL`), and cross-file broken call arity (`SIGNATURE_DRIFT`) across Java, TS/JS, Python, and C++ using a comment/string-aware scanner. | `/api/leases`, `/api/conflicts`, `/api/symbols` |
-| **Policy & Secret Firewall** | Enforces `arbiter.yml` rules: protected paths, per-agent/per-file diff budgets, Shannon-entropy + regex credential redaction, and `A -> B -> A` edit-loop auto-freeze. Zero raw secrets ever hit SQLite, logs, or events. | `/api/policies`, `/api/violations`, `PRE_COMMIT` / `PRE_PUSH` hooks |
+| **Policy & Pre-Write Secret Firewall** | Enforces `arbiter.yml` rules: protected paths, per-agent/per-file diff budgets, Shannon-entropy + regex credential redaction, **pre-write `PreToolUse` secret & claim interception** (`arbiter tool-hook`), and `A -> B -> A` edit-loop auto-freeze. Zero raw secrets ever hit disk on blocked writes or enter SQLite/logs. | `/api/policies`, `/api/violations`, `/api/tool-hooks/evaluate`, `PRE_COMMIT` / `PRE_PUSH` |
 | **Speculative Merge Queue** | Preflights candidate branches via zero-mutation `git merge-tree --write-tree`, verifies batches in isolated ephemeral sandbox worktrees, and runs O(log N) binary bisection to blame single culprits or pairwise interaction failures. | `/api/merge-queue/preflight`, `/api/merge-queue/run` |
 | **Tamper-Evident Audit & Telemetry** | Chains every control-plane receipt in SQLite using SHA-256 (`GENESIS` root), verifies chain continuity + digest integrity, computes `0–100` agent reliability scorecards, and exports Markdown/JSON incident post-mortems. | `/api/audit/verify`, `/api/metrics`, `/api/reports/incident` |
 | **Live SSE Control Room UI** | Dark-mode precision web UI over `GET /api/events/stream` with live KPI strip, SSE filter chips, agent freeze/resume/complete actions, conflict/policy triage, visual bisection timeline, audit integrity banner, and keyboard shortcuts (`1`–`4`, `r`, `Esc`, `?`). | `/`, `/api/events/stream` |
@@ -178,13 +193,15 @@ Client subcommands detect and bypass Spring Boot startup cleanly via `ArbiterCli
 - **Exit codes:** `0` Success (`OK`) · `1` Command/Policy/Tamper Error (`ERROR`) · `2` Invalid CLI Usage (`USAGE`) · `3` Daemon Unreachable (`UNREACHABLE`)
 
 <details>
-<summary>Full CLI Command Reference (13 Commands)</summary>
+<summary>Full CLI Command Reference (15 Commands)</summary>
 
 | Command | Subcommands / Usage | Purpose |
 |---|---|---|
 | `status` | `arbiter status [--repo <path>]` | Daemon health, active/frozen agents, open conflicts, and open violations |
-| `doctor` | `arbiter doctor [--repo <path>]` | Verifies Java 25, Git 2.38+ `merge-tree`, daemon health, audit chain, `arbiter.yml`, and hooks |
-| `init` | `arbiter init [--repo <path>] [--install-hooks] [--force]` | Scaffolds a default `arbiter.yml` in a Git repository and optionally installs hooks |
+| `doctor` | `arbiter doctor [--repo <path>]` | Verifies Java 25, Git 2.38+ `merge-tree`, daemon health, audit chain, `arbiter.yml`, Git hooks, and AI tool configs |
+| `init` | `arbiter init [--repo <path>] [--all] [--install-hooks] [--tools] [--claude] [--codex] [--cursor] [--gemini] [--force]` | Scaffolds `arbiter.yml`, Git hooks, and non-destructively wires Claude Code, Codex, Cursor, and MCP configs |
+| `uninstall` | `arbiter uninstall [--repo <path>] [--hooks] [--tools]` | Cleanly detaches Arbiter tool hooks, MCP entries, and Git hooks while preserving user settings |
+| `tool-hook` | `arbiter tool-hook <claude\|codex> [--strict]` | Fast-path stdin JSON evaluator with zero-HTTP read bypass, pre-write secret scan, and cross-session file locking |
 | `agents` | `arbiter agents list\|create\|freeze\|resume\|complete\|delete` | Manages isolated agent worktrees and cooperative virtual-thread execution state |
 | `conflicts` | `arbiter conflicts list [--status OPEN\|RESOLVED]`, `resolve <id> [--strategy ...]` | Inspects and resolves `LINE_HUNK`, `SAME_SYMBOL`, and `SIGNATURE_DRIFT` collisions |
 | `violations` | `arbiter violations list`, `dismiss <id>`, `rollback <id>` | Reviews redacted policy/secret findings or rolls back an offending file cleanly |
@@ -192,7 +209,7 @@ Client subcommands detect and bypass Spring Boot startup cleanly via `ArbiterCli
 | `merge` | `arbiter merge list\|enqueue\|cancel\|preflight\|run\|runs\|run-detail` | Drives `merge-tree` preflight, speculative batch runs, and bisection blame details |
 | `audit` | `arbiter audit list [--agent <id>] [--action <ACTION>]`, `verify` | Queries hash-chained audit receipts or verifies SHA-256 ledger integrity |
 | `metrics` | `arbiter metrics [--repo <path>]` | Displays `0–100` agent reliability scorecards and queue/policy telemetry |
-| `report` | `arbiter report [--format markdown\|json] [--limit <n>] [--out <file>]` | Generates or saves an incident post-mortem report |
+| `report` | `arbiter report [--pr] [--format markdown\|json] [--limit <n>] [--out <file>]` | Exports incident post-mortems or PR verification packets (`--pr`) |
 | `mcp` | `arbiter mcp config` | Prints ready-to-paste MCP client snippets for Claude Code, Cursor, and Gemini CLI |
 | `demo` | `arbiter demo start [--scenario line\|semantic\|policy\|merge]`, `reset` | Runs or resets zero-API-key multi-agent demonstrations |
 
@@ -291,7 +308,7 @@ mergeQueue:
 
 ## Verification & Development
 
-Run the full unit and integration suite (`140` tests across `62` test classes, `139` main Java classes across `15` packages):
+Run the full unit and integration suite (`143` tests across `64` test classes):
 
 ```sh
 ./mvnw test      # macOS / Linux
@@ -301,7 +318,7 @@ Run the full unit and integration suite (`140` tests across `62` test classes, `
 mvnw.cmd test    # Windows (JDK 25)
 ```
 
-Every pull request and push to `main` runs GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) on Temurin JDK 25, validating `scripts/arbiter`, running `./mvnw test`, and packaging the executable JAR.
+Every pull request, push to `main`, and `v*` release tag runs GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) across **Ubuntu, Windows, and macOS** on Temurin JDK 25 — validating launchers, running `./mvnw test`, building trimmed zero-JDK `jlink` portable archives, and executing `scripts/package-smoke-test.mjs` alongside live `Claude Code` & `Codex` tool checks.
 
 ## License
 

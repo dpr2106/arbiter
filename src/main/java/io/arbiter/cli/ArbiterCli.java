@@ -12,6 +12,8 @@ import io.arbiter.cli.commands.MergeCommand;
 import io.arbiter.cli.commands.MetricsCommand;
 import io.arbiter.cli.commands.ReportCommand;
 import io.arbiter.cli.commands.StatusCommand;
+import io.arbiter.cli.commands.ToolHookCommand;
+import io.arbiter.cli.commands.UninstallCommand;
 import io.arbiter.cli.commands.ViolationsCommand;
 import java.io.PrintStream;
 import java.util.LinkedHashMap;
@@ -28,11 +30,11 @@ import java.util.function.UnaryOperator;
  */
 public final class ArbiterCli {
 
-	public static final String CLI_VERSION = "arbiter-cli 0.0.1-SNAPSHOT";
+	public static final String CLI_VERSION = "arbiter-cli 1.1.0";
 
 	private static final Set<String> RECOGNIZED_INVOCATION_TOKENS = Set.of(
-			"status", "init", "agents", "conflicts", "violations", "hooks",
-			"merge", "audit", "metrics", "report", "mcp", "demo", "doctor",
+			"status", "init", "uninstall", "agents", "conflicts", "violations", "hooks",
+			"tool-hook", "merge", "audit", "metrics", "report", "mcp", "demo", "doctor",
 			"help", "--help", "-h", "--version"
 	);
 
@@ -61,10 +63,12 @@ public final class ArbiterCli {
 				List.of(
 						new StatusCommand(),
 						new InitCommand(),
+						new UninstallCommand(),
 						new AgentsCommand(),
 						new ConflictsCommand(),
 						new ViolationsCommand(),
 						new HooksCommand(),
+						new ToolHookCommand(),
 						new MergeCommand(),
 						new AuditCommand(),
 						new MetricsCommand(),
